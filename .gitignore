@@ -1,0 +1,23 @@
+# Dados pessoais e credenciais locais
+criterios.json
+*.sqlite3
+*.sqlite3-*
+*.db
+*.db-*
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+
+# Pacotes e estudos visuais gerados localmente
+/Radar-de-Carreira*Portatil*.zip
+/.archify/
+/Previas-Visuais/
