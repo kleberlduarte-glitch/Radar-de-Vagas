@@ -7,6 +7,8 @@ import sys
 from datetime import datetime, timedelta, timezone
 from urllib.parse import quote, urlencode
 from urllib.request import Request, urlopen
+from urllib.parse import urlsplit
+from .linkedin import pesquisar_brave
 
 from .identity import padronizar_url, converter_data_para_utc
 from .matching import aceita_senioridade
@@ -134,6 +136,52 @@ def coletar_mercado_livre(inicio, agora, local_pesquisado, niveis):
         if deslocamento >= dados["count"]:
             return
     raise ValueError("Limite de páginas do Mercado Livre atingido.")
+
+
+def coletar_caixa_vida(empresa, niveis):
+    origem = "https://caixavidaeprevidencia.gupy.io"
+    pagina = ler_portal(origem + "/")
+    dados = re.search(r'<script id="__NEXT_DATA__"[^>]*>(.*?)</script>', pagina, re.S)
+    if not dados:
+        raise ValueError("Formato Gupy desconhecido")
+    for item in json.loads(dados[1])["props"]["pageProps"]["jobs"]:
+        codigo = int(item["id"])
+        url = f"{origem}/jobs/{codigo}"
+        posto = item["workplace"]
+        endereco = posto.get("address") or {}
+        local = ", ".join(filter(None, [endereco.get("city"), endereco.get("stateShortName")]))
+        if posto.get("workplaceType") == "remote":
+            local += " Remoto"
+        data, descricao = None, ""
+        if aceita_senioridade(item["title"], niveis):
+            pagina = ler_portal(url)
+            for bloco in re.findall(r'<script type="application/ld\+json"[^>]*>(.*?)</script>', pagina, re.S):
+                vaga = json.loads(bloco)
+                if isinstance(vaga, dict) and vaga.get("@type") == "JobPosting":
+                    data = vaga.get("datePosted")
+                    descricao = extrair_texto_html(vaga.get("description") or "")
+                    break
+        yield url, f"gupy:{codigo}", item["title"], empresa, local, data, descricao
+
+
+def buscar_links_portal(empresa, portal, chave):
+    """Retorna sugestões do índice público apenas para conferência."""
+    origem = urlsplit(portal)
+    consulta = f'site:{origem.hostname} "{empresa}" (vaga OR job OR oportunidade) Brasil'
+    vistos = set()
+    for resultado in pesquisar_brave(consulta, chave, operators_fallback="false"):
+        url = resultado.get("url") or ""
+        titulo = extrair_texto_html(resultado.get("title") or "")
+        try:
+            link = urlsplit(url)
+        except ValueError:
+            continue
+        if (link.scheme != "https" or link.hostname != origem.hostname or link.username is not None
+                or not titulo or not link.path.strip("/") or url.rstrip("/") == portal.rstrip("/")
+                or url in vistos):
+            continue
+        vistos.add(url)
+        yield url, "", titulo, empresa, "", None, ""
 
 
 def coletar_bradesco():

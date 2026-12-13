@@ -631,7 +631,7 @@ def montar_cadastro_empresa(cfg):
     return f"""
         <section class="panel">
             <h2>Sites de carreira</h2>
-            <p>Cadastre aqui qualquer página de vagas. O botão <strong>Buscar vagas</strong> consulta os sites marcados como <strong>Busca automática</strong>. Para os demais, abra o link e consulte o site.</p>
+            <p>Cadastre aqui qualquer página de vagas. <strong>Buscar vagas</strong> consulta os sites com busca automática. Para os demais, marque <strong>Usar Brave nesta busca</strong> se tiver uma chave. Os links encontrados aparecem em <strong>Para conferir</strong> no histórico e podem incluir páginas gerais ou vagas encerradas.</p>
             {cadastro}
             <p>Para atualizar um link, salve com o mesmo nome da empresa.</p>
             <details><summary>Ver sites e tipos de busca</summary><ul class="career-sites">{"".join(sites)}</ul></details>
@@ -1085,7 +1085,7 @@ def montar_pagina(cfg, jobs, notice="", view="aderentes", hours=168, band="", da
     options = "".join(f'<option value="{value}"{" selected" if hours == value else ""}>{name}</option>'
                       for value, name in SEARCH_PERIODS.items())
     return_view = card_context if company_view or view in {"dashboard", "perfil"} else ""
-    opcao_brave = ('<label><input type="checkbox" name="brave" value="1"> Usar Brave nesta busca</label>'
+    opcao_brave = ('<label><input type="checkbox" name="brave" value="1"> Usar Brave nesta busca</label><small>Inclui uma consulta por portal sem coleta direta. Veja os links sugeridos em Para conferir no histórico.</small>'
                    if chave_busca_linkedin() else '<span>Brave desativada · sem chave</span>')
     search = montar_formulario("buscar", return_view + f'<label for="periodo">Período da busca</label><select id="periodo" name="horas">{options}</select>'
                   + opcao_brave + montar_botao("Buscar vagas")

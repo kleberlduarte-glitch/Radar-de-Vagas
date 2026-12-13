@@ -1,4 +1,5 @@
 import json
+from datetime import datetime, timezone
 import re
 from urllib.parse import quote, urlsplit
 from urllib.request import Request, urlopen
@@ -23,11 +24,25 @@ def coletar_fonte_oficial(source):
     company, provider, board = source
     endpoint = {
         "greenhouse": f"https://boards-api.greenhouse.io/v1/boards/{board}/jobs?content=true",
+        "lever": f"https://api.lever.co/v0/postings/{board}?mode=json",
         "ashby": f"https://api.ashbyhq.com/posting-api/job-board/{board}",
     }[provider]
     request = Request(endpoint, headers={"User-Agent": "Radar-de-Vagas/1.0", "Accept": "application/json"})
     with urlopen(request, timeout=12) as response:
         data = json.loads(response.read(16_000_001))
+    if provider == "lever":
+        for item in data:
+            local = item["categories"].get("location") or ""
+            if item.get("workplaceType") == "remote":
+                local += " Remoto"
+            data_ms = item.get("createdAt")
+            publicada = datetime.fromtimestamp(data_ms / 1000, timezone.utc).isoformat() if data_ms else None
+            partes = [item.get("descriptionPlain", "")]
+            partes.extend(extrair_texto_html(bloco["content"]) for bloco in item.get("lists", []))
+            partes.append(item.get("additionalPlain", ""))
+            yield (padronizar_url(item["hostedUrl"]), f"lever:{board}:{item['id']}", item["text"],
+                   company, local.strip(), publicada, "\n".join(filter(None, partes)))
+        return
     for item in data["jobs"]:
         if provider == "greenhouse":
             location = (item.get("location") or {}).get("name", "")

@@ -47,6 +47,14 @@ def identificar_painel(url):
     partes = urlsplit(url)
     host = partes.hostname
     caminho = partes.path.strip("/").split("/")[0]
+    if host == "nu.com" and partes.path.startswith("/pt/carreiras"):
+        return "ashby", "nubank"
+    if host == "jornada.stone.com.br" and caminho == "vagas-abertas":
+        return "greenhouse", "stone"
+    if host == "jobs.lever.co" and re.fullmatch(r"[a-zA-Z0-9_-]+", caminho):
+        return "lever", caminho
+    if host == "cielo.inhire.app" and caminho == "tecnologia":
+        return "inhire", "cielo"
     if host in {"boards.greenhouse.io", "job-boards.greenhouse.io"}:
         if re.fullmatch(r"[a-zA-Z0-9_-]+", caminho):
             return "greenhouse", caminho
@@ -71,6 +79,8 @@ def fontes_automaticas(criterios):
             fontes.append((empresa, *painel))
     unicas = {}
     for empresa, provedor, painel in fontes:
+        if provedor == "greenhouse" and painel.casefold() == "nubank":
+            provedor = "ashby"
         unicas.setdefault((provedor, painel.casefold()), (empresa, provedor, painel))
     return list(unicas.values())
 
@@ -101,6 +111,7 @@ def listar_sites_de_carreira(criterios):
         if nome in exibidas:
             continue
         url = {
+            "lever": f"https://jobs.lever.co/{painel}",
             "greenhouse": f"https://job-boards.greenhouse.io/{painel}",
             "ashby": f"https://jobs.ashbyhq.com/{painel}",
             "gupy": f"https://{painel}.gupy.io/",

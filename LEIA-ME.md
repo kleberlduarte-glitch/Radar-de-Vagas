@@ -66,14 +66,42 @@ Enquanto houver um perfil importado, a coleta automática e a lista Aderentes ta
 
 Em **Parâmetros de busca**, use **Sites de carreira** para qualquer página de vagas. Informe a empresa e o endereço, com ou sem `https://`. Para atualizar o link, salve com o mesmo nome.
 
-- **Busca automática** identifica os painéis públicos da Gupy, Greenhouse e Ashby e as empresas com integração. Para cadastrar uma empresa da Gupy, use o nome exibido no portal, pois a coleta pesquisa esse nome e filtra pelo painel informado.
+- **Busca automática** identifica os painéis públicos da Gupy, Greenhouse, Ashby, Lever e Inhire e as empresas com integração. Para cadastrar uma empresa da Gupy, use o nome exibido no portal, pois a coleta pesquisa esse nome e filtra pelo painel informado.
 - **Consulta manual** oferece um link para abrir a página de vagas quando o Radar não tem um coletor para aquele site.
 
 Os links e fontes existentes aparecem na lista de sites. Quando o mesmo painel está cadastrado mais de uma vez, o Radar faz uma só consulta por painel.
 
-XP Inc e Nubank são consultadas via Greenhouse na busca. A busca usa Eightfold para Mercado Livre, Cornerstone para Bradesco, Greenhouse para BTG Pactual e SmartRecruiters para Serasa Experian. A Serasa é consultada na listagem brasileira e usa a data de publicação do SmartRecruiters. O BTG segue a regra de primeira publicação do Greenhouse.
+### Portais externos
 
-Natura e Santander participam do piloto Workday. Ao clicar em **Buscar vagas**, o Radar percorre a listagem de cada painel em páginas de 20 anúncios, até o limite de 100 páginas, e consulta os detalhes dos cargos com a senioridade selecionada. Com a chave configurada e a opção Brave marcada, faz também uma consulta por painel no índice público e valida os links no Workday. O Histórico mostra as duas origens e reúne em **Para conferir** os anúncios compatíveis com os filtros de cargo e localização que ficaram sem data verificável. Quando o Workday informa somente o dia de publicação, o Radar compara as datas no fuso de São Paulo.
+Na versão local, o Radar reconhece os portais abaixo. Os ZIPs portáteis gerados antes desta atualização ainda usam as integrações anteriores.
+
+| Empresa | Fonte de vagas | O que observar |
+|---|---|---|
+| [Nubank](https://nu.com/pt/carreiras/localidades/brasil) | Ashby | O painel antigo da Greenhouse retornou zero anúncios. O Radar redireciona a configuração antiga para a Ashby. Os filtros de localização continuam valendo. |
+| [Stone](https://jornada.stone.com.br/vagas-abertas) | Greenhouse | O Radar consulta o painel da empresa e aplica os critérios locais, independentemente dos filtros do link. |
+| [Neon](https://jobs.lever.co/neon/) | Lever | O Radar usa a data de criação do anúncio. Bancos de talentos antigos podem ficar fora do período. |
+| [Cielo](https://cielo.inhire.app/vagas) | Inhire | Cielo e Cielo Tec compartilham uma consulta. O Radar lê os detalhes para cargos com a senioridade selecionada. |
+| [Caixa Vida e Previdência](https://caixavidaeprevidencia.gupy.io/) | Gupy | O Radar lê a página da empresa e busca a data e a descrição nos anúncios. Isso evita depender da busca pelo nome da empresa. |
+| [Visa](https://visa.wd5.myworkdayjobs.com/Visa) | Workday | A consulta usa o termo “Brazil”. O portal respondeu com HTTP 429 no teste inicial, por isso a coleta ainda precisa de confirmação ao vivo. |
+
+**Como procurar vagas em outro portal**
+
+1. Cadastre o nome da empresa e o endereço HTTPS da página de vagas. Confira em **Minhas empresas** se aparece **Busca automática** ou **Consulta manual**.
+2. Para pesquisar também os portais manuais, configure `BRAVE_SEARCH_API_KEY`, reinicie o Radar e marque **Usar Brave nesta busca**. A opção começa desmarcada a cada execução. Não é preciso usar a API da OpenAI.
+3. Clique em **Buscar vagas**. A Brave recebe o nome da empresa e o domínio do portal. Cada portal manual acrescenta uma consulta à sua cota, além das buscas de Workday e LinkedIn.
+4. Abra **Histórico → Para conferir**. A Brave pesquisa páginas indexadas no mesmo domínio. Pode trazer páginas gerais, anúncios encerrados ou vagas fora dos filtros e deixar de fora anúncios recentes. Confira a empresa, o cargo, a data e a disponibilidade no link original. Para salvar uma oportunidade, use **Adicionar vaga por link**.
+
+**Como interpretar uma busca com zero vagas**
+
+- **Concluída com zero recebidas** indica que o coletor não retornou anúncios. Confira o portal oficial e compare o endereço com o cadastro. Uma mudança de plataforma pode deixar o painel anterior vazio.
+- **Recebidas acima de zero e nenhuma nova** indica que houve anúncios para avaliar. Consulte **Motivos por vaga** e as duplicatas antes de alterar os filtros.
+- **HTTP 429** indica que o portal limitou as consultas. Tente novamente mais tarde ou abra o site diretamente.
+
+### Outros painéis integrados
+
+A XP Inc é consultada via Greenhouse. A busca usa Eightfold para Mercado Livre, Cornerstone para Bradesco, Greenhouse para BTG Pactual e SmartRecruiters para Serasa Experian. A Serasa é consultada na listagem brasileira e usa a data de publicação do SmartRecruiters. O BTG segue a regra de primeira publicação do Greenhouse.
+
+Natura, Santander e Visa usam o coletor Workday. Ao clicar em **Buscar vagas**, o Radar percorre a listagem de cada painel em páginas de 20 anúncios, até o limite de 100 páginas, e consulta os detalhes dos cargos com a senioridade selecionada. Com a chave configurada e a opção Brave marcada, faz também uma consulta por painel no índice público e valida os links no Workday. O Histórico mostra as duas origens e reúne em **Para conferir** os anúncios compatíveis com os filtros de cargo e localização que ficaram sem data verificável. Quando o Workday informa somente o dia de publicação, o Radar compara as datas no fuso de São Paulo.
 
 A B3 entra na busca automática com o endereço da lista **Todas as vagas**. O Radar segue a paginação, identifica cada anúncio pelo código da vaga e usa o campo **Data da publicação** na descrição. Como o portal informa apenas o dia, a comparação usa o calendário de São Paulo. Anúncios compatíveis com os filtros de cargo e localização que ficarem sem data verificável aparecem em **Para conferir**, no Histórico.
 
@@ -106,13 +134,13 @@ Cada cartão mostra uma explicação abaixo da nota. Para vagas aderentes, a cai
 
 A aba **Histórico** abre com as buscas de hoje e dos seis dias anteriores, no horário de Brasília. Use **Semana anterior** e **Semana seguinte** para consultar outros períodos de 7 dias. Os registros anteriores permanecem no SQLite. Cada busca registra as fontes consultadas, as consultas incompletas, os anúncios recebidos, o primeiro critério que excluiu cada anúncio, as duplicatas e as vagas novas. **Recebidas** conta os anúncios retornados pelo coletor. As contagens da Gupy são por termo de busca e podem incluir anúncios da mesma empresa em termos diferentes.
 
-Novas execuções aparecem como **Busca unificada** no Histórico. A lista **Portais sem coleta direta** identifica empresas cujo portal cadastrado ainda depende de consulta manual. Vagas dessas empresas podem aparecer nos resultados da Gupy.
+Novas execuções aparecem como **Busca unificada** no Histórico. A lista **Portais sem coleta direta** identifica empresas sem coletor integrado, mesmo quando a Brave encontra links para conferência. Vagas dessas empresas podem aparecer nos resultados da Gupy.
 
 ## Critérios editáveis e dashboard
 
 Use o atalho **Adicionar item a uma lista** ou edite os quatro blocos diretamente. Clique em **Salvar alterações** para aplicar as mudanças. O resumo sinaliza possíveis repetições sem remover termos. Salve as alterações antes de cadastrar um site ou navegar para outra tela.
 
-Em **Simular uma vaga**, cole um link salvo no Radar ou de um portal compatível (Bradesco, B3, Greenhouse, Ashby e Workday de Natura e Santander). Para os demais, selecione **Preencher manualmente**. O teste usa os valores em edição e para no primeiro filtro que excluiria o anúncio. A simulação não grava vagas, não consulta a disponibilidade em todas as fontes e não altera o histórico.
+Em **Simular uma vaga**, cole um link salvo no Radar ou de um portal compatível (Bradesco, B3, Greenhouse, Ashby e Workday de Natura, Santander e Visa). Para os demais, selecione **Preencher manualmente**. O teste usa os valores em edição e para no primeiro filtro que excluiria o anúncio. A simulação não grava vagas, não consulta a disponibilidade em todas as fontes e não altera o histórico.
 
 O arquivo criterios.json é criado ao lado do banco na primeira abertura. As configurações anteriores são copiadas automaticamente do SQLite. O arquivo criterios-padrao.json é a configuração inicial distribuída com o aplicativo. Guarde criterios.json e vagas.sqlite3 em backups. O dashboard cobre as vagas salvas e acompanha o filtro de pontuação selecionado. As lacunas são termos reconhecidos na descrição que ainda precisam de evidência no perfil.
 
@@ -221,7 +249,7 @@ flowchart TD
 | `criterios.json` | Configuração editável. Na primeira abertura, incorpora os critérios anteriores disponíveis no SQLite. |
 | `criterios-padrao.json` | Configuração inicial distribuída com o código. |
 | Portais de vagas | Fornecem os anúncios públicos que os coletores normalizam e encaminham para os filtros. |
-| Brave Search API | Recebe título e empresa para localizar anúncios no índice público. A chave vem da variável de ambiente `BRAVE_SEARCH_API_KEY`. |
+| Brave Search API | Recebe termos de pesquisa como título, empresa e domínio do portal para localizar anúncios no índice público. A chave vem da variável de ambiente `BRAVE_SEARCH_API_KEY`. |
 
 ## Guia de versionamento
 
@@ -288,7 +316,7 @@ Antes da implementação, definir o modelo de autenticação, a migração da in
 | `radar/views.py` e `layout.html` | Listas de vagas, filtros, formulários, dashboard e estilos. |
 | `radar/service.py` | Operações dos formulários de busca, critérios, candidatura e cadastro manual. |
 | `radar/discovery.py` | Busca em paralelo, janela de publicação, filtros e gravação de vagas elegíveis. |
-| `radar/providers.py` | Leitura dos anúncios públicos de Greenhouse, Ashby e Gupy. |
+| `radar/providers.py` | Leitura dos anúncios públicos de Greenhouse, Ashby, Lever e Gupy. |
 | `radar/career_portals.py` | Coleta dos painéis Cornerstone, Eightfold e SmartRecruiters e configuração dos portais diretos. |
 | `radar/linkedin.py` | Localização de anúncios no índice público da Brave e associação de links às vagas. |
 | `radar/matching.py` | Aderência, evidência profissional e classificação PcD. |

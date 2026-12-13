@@ -11,7 +11,7 @@ O Radar de Carreira reúne vagas de diferentes portais, compara os requisitos do
 
 ## Dados e privacidade
 
-O Radar calcula a nota localmente e guarda o perfil, as vagas e o histórico em um banco SQLite no seu computador. A busca de anúncios requer internet. A integração opcional com a Brave permite localizar links do LinkedIn e consultar informações públicas sobre uma vaga sem enviar o currículo.
+O Radar calcula a nota localmente e guarda o perfil, as vagas e o histórico em um banco SQLite no seu computador. A busca de anúncios requer internet. A integração opcional com a Brave permite procurar anúncios em portais sem coleta direta, localizar links do LinkedIn e consultar informações públicas sobre uma vaga sem enviar o currículo.
 
 ## Como iniciar
 
@@ -22,5 +22,7 @@ python app.py --abrir
 ```
 
 Para importar PDFs, instale a biblioteca opcional com `python -m pip install pypdf`.
+
+Veja [como consultar portais externos e interpretar buscas sem resultados](LEIA-ME.md#portais-externos). A coleta direta funciona sem chaves da Brave ou da OpenAI.
 
 [Manual de uso](LEIA-ME.md) · [Mapa do código e guia de manutenção](LEIA-ME_MAPS.md)

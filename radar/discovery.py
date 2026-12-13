@@ -9,7 +9,7 @@ from urllib.error import HTTPError
 
 from .b3 import coletar_b3
 from .career_portals import (
-    BRAZIL_TIME, coletar_bradesco, coletar_inhire, coletar_mastercard, coletar_mercado_livre,
+    buscar_links_portal, coletar_caixa_vida, BRAZIL_TIME, coletar_bradesco, coletar_inhire, coletar_mastercard, coletar_mercado_livre,
     coletar_metlife, coletar_picpay,
     coletar_smartrecruiters, localizacao_no_sudeste,
 )
@@ -52,7 +52,7 @@ def filtrar_vaga(cargo, localizacao, data, descricao, provedor, criterios, inici
         if not data:
             detalhes.append("Data de publicação ausente ou inválida.")
             return "undated", None
-        if provedor in {"manual", "cornerstone", "workday", "brave", "b3", "oracle", "phenom", "avature"} and re.fullmatch(r"\d{4}-\d{2}-\d{2}", data):
+        if provedor in {"manual", "gupy", "cornerstone", "workday", "brave", "b3", "oracle", "phenom", "avature"} and re.fullmatch(r"\d{4}-\d{2}-\d{2}", data):
             publicacao = date.fromisoformat(data)
             dentro_do_periodo = inicio.astimezone(BRAZIL_TIME).date() <= publicacao <= agora.astimezone(BRAZIL_TIME).date()
         else:
@@ -108,10 +108,12 @@ def buscar_vagas(criterios, agora=None, horas=24, perfil=None, *, usar_brave=Fal
             (f"{empresa} (Brave)", (empresa, "brave", painel))
             for empresa, provedor, painel in fontes_configuradas if provedor == "workday"
         ]
-    empresas_manuais = [
-        empresa for empresa, _, automatico in listar_sites_de_carreira(criterios)
-        if not automatico
-    ]
+    manuais = [(empresa, url) for empresa, url, automatico in listar_sites_de_carreira(criterios)
+               if not automatico]
+    empresas_manuais = [empresa for empresa, _ in manuais]
+    if chave_api:
+        consultas.extend((f"{empresa} (Brave)", (empresa, "brave-web", url))
+                         for empresa, url in manuais)
     relatorio = {
         "sources": [],
         "brave": bool(chave_api),
@@ -133,6 +135,10 @@ def buscar_vagas(criterios, agora=None, horas=24, perfil=None, *, usar_brave=Fal
         try:
             if isinstance(fonte, str):
                 resultados = coletar_gupy(fonte, inicio)
+            elif fonte[1] == "brave-web":
+                resultados = buscar_links_portal(fonte[0], fonte[2], chave_api)
+            elif fonte[1:] == ("gupy", "caixavidaeprevidencia"):
+                resultados = coletar_caixa_vida(fonte[0], niveis)
             elif fonte[1] == "gupy":
                 resultados = coletar_gupy(fonte[0], inicio, fonte[2])
             elif fonte[1] == "cornerstone":
@@ -181,6 +187,14 @@ def buscar_vagas(criterios, agora=None, horas=24, perfil=None, *, usar_brave=Fal
                 erros.append(f"Consulta incompleta: {nome_fonte} ({erro}).")
             for vaga in vagas:
                 url, id_externo, cargo, empresa, localizacao, data_original, descricao = vaga
+                if provedor == "brave-web":
+                    if url not in links_para_conferir:
+                        links_para_conferir.add(url)
+                        relatorio["review_links"].append((empresa, cargo, url))
+                        contagem["undated"] += 1
+                    else:
+                        contagem["duplicates"] += 1
+                    continue
                 detalhes = []
                 registro = (empresa, cargo, url)
                 motivo, publicacao = filtrar_vaga(cargo, localizacao, data_original, descricao,
@@ -190,7 +204,7 @@ def buscar_vagas(criterios, agora=None, horas=24, perfil=None, *, usar_brave=Fal
                     contagem[motivo] += 1
                     if motivo == "undated":
                         sem_data += 1
-                        if provedor in {"workday", "brave", "b3"} and url not in links_para_conferir:
+                        if provedor in {"workday", "brave", "b3", "gupy"} and url not in links_para_conferir:
                             links_para_conferir.add(url)
                             relatorio["review_links"].append((empresa, cargo, url))
                     if motivo == "rating":

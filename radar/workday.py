@@ -13,6 +13,7 @@ from .text import extrair_texto_html, normalizar_texto
 
 
 PAINEIS_PILOTO = {
+    "visa.wd5.myworkdayjobs.com": "Visa",
     "natura.wd501.myworkdayjobs.com": "NaturaCarreiras",
     "santander.wd3.myworkdayjobs.com": "SantanderCareers",
 }
@@ -67,12 +68,13 @@ def coletar_workday(empresa, host, niveis):
     """Percorre a listagem pública e lê os anúncios com senioridade."""
     tamanho = 20
     vistos = set()
+    painel_visa = host == "visa.wd5.myworkdayjobs.com"
     deslocamento = 0
     total = None
     expiradas = 0
     for _ in range(100):
         pagina = ler_painel(host, "/jobs", {
-            "appliedFacets": {}, "limit": tamanho, "offset": deslocamento, "searchText": "",
+            "appliedFacets": {}, "limit": tamanho, "offset": deslocamento, "searchText": "Brazil" if painel_visa else "",
         })
         anuncios = pagina["jobPostings"]
         if not isinstance(anuncios, list):

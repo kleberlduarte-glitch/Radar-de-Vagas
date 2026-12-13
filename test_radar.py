@@ -22,6 +22,28 @@ class TestRadar(unittest.TestCase):
         database.preparar_banco()
         self.cfg = criteria.carregar_configuracao()
 
+    def test_portais_cadastrados(self):
+        fontes = criteria.fontes_automaticas(self.cfg | {"fontes": "Nubank | greenhouse | nubank"})
+        for nome, provedor in [("Nubank", "ashby"), ("Neon", "lever"), ("Stone", "greenhouse"),
+                               ("Cielo", "inhire"), ("VISA", "workday")]:
+            self.assertEqual([p for n, p, _ in fontes if n == nome], [provedor])
+
+    @patch.object(discovery, "fontes_automaticas", return_value=[])
+    @patch.object(discovery, "chave_busca_linkedin", return_value="teste")
+    @patch("radar.career_portals.pesquisar_brave")
+    def test_portal_externo_brave(self, busca, *_):
+        cfg = self.cfg | {"sites_carreira": "Teste | https://example.org/vagas", "gupy": ""}
+        valido = {"title": "Analista", "url": "https://example.org/vagas/1"}
+        busca.return_value = [valido, valido, dict(valido, url="https://example.org.outro.com/job")]
+        with patch.object(discovery, "salvar_relatorio_busca") as salvar:
+            discovery.buscar_vagas(cfg)
+            busca.assert_not_called()
+            discovery.buscar_vagas(cfg, usar_brave=True)
+            busca.assert_called_once()
+            relatorio = next(arg for arg in salvar.call_args.args if isinstance(arg, dict))
+            self.assertEqual(relatorio["review_links"], [("Teste", "Analista", valido["url"])])
+            self.assertEqual(relatorio["added_job_ids"], [])
+
     def test_parametros(self):
         for nivel in ("Sênior", "Senior", "Sr.", "III", "Nivel 3", "Especialista", "Specialist"):
             self.assertTrue(aceita_senioridade(nivel, self.cfg["senioridade"].splitlines()))

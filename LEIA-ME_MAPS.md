@@ -42,7 +42,7 @@ Radar-de-Vagas/
 │   ├── matching.py, profile.py Nota e comparação com o currículo
 │   ├── database.py             SQLite, histórico e avaliações
 │   ├── identity.py, text.py    Identidade das vagas e tratamento de texto
-│   ├── providers.py            Gupy, Greenhouse e Ashby
+│   ├── providers.py            Gupy, Greenhouse, Ashby e Lever
 │   ├── career_portals.py       Bradesco e outras integrações diretas
 │   ├── b3.py, workday.py       Coletores especializados
 │   ├── linkedin.py             Correspondência com anúncios do LinkedIn
@@ -180,7 +180,11 @@ Confira APP_VERSION, DB, PORT, SEARCH_PERIODS, LABELS e CRITERIOS_EDITAVEIS. A p
 
 ### [radar/discovery.py](radar/discovery.py)
 
-A função interna coletar_fonte escolhe o coletor. A busca trabalha com até seis consultas simultâneas e grava vagas e relatório na mesma transação.
+A função interna `coletar_fonte` escolhe o coletor. Para investigar uma migração de portal, compare a URL de candidatura no site oficial com o painel resolvido por `identificar_painel`. Confira também os cadastros antigos em `fontes_automaticas`, que converte Greenhouse/nubank para Ashby e elimina consultas repetidas por provedor e painel. Consulte a [tabela de fontes e limitações](LEIA-ME.md#portais-externos).
+
+Com `usar_brave=True` e chave disponível, cada portal manual gera uma consulta `brave-web`. Os links únicos vão para `review_links` sem passar por `filtrar_vaga` ou `inserir_vaga`. Já o provedor `brave` tenta confirmar os anúncios no Workday. O teste `test_portal_externo_brave` usa respostas simuladas e verifica a ativação opcional, o domínio, a deduplicação e a ausência de inserções.
+
+A busca trabalha com até seis consultas simultâneas e grava vagas e relatório na mesma transação.
 
 | Função ou classe | Responsabilidade |
 |---|---|
@@ -292,6 +296,8 @@ PORTAL_SOURCES reúne integrações fornecidas com o aplicativo. BRAZIL_TIME def
 | `coletar_bradesco()` | Usa a sessão anônima do portal para ler anúncios e datas de publicação. |
 | `coletar_picpay(niveis)` | Lê o painel público e a descrição das vagas com a senioridade configurada no Oracle Recruiting. |
 | `coletar_mastercard(inicio, agora, niveis)` | Lê a contagem e os anúncios do Brasil na listagem pública da Mastercard. |
+| `coletar_caixa_vida(empresa, niveis)` | Lê a lista em `__NEXT_DATA__` e os campos `datePosted` e `description` no JSON-LD de cada anúncio com senioridade compatível. |
+| `buscar_links_portal(empresa, portal, chave)` | Pesquisa no índice da Brave e restringe os links a HTTPS no mesmo host cadastrado. |
 | `coletar_inhire(empresa, painel, niveis)` | Lê as vagas públicas e a primeira publicação no painel da Inhire. |
 | `coletar_metlife(niveis)` | Lê os anúncios do filtro Brasil no portal oficial da MetLife. |
 | `coletar_smartrecruiters(empresa, painel, inicio, agora, niveis)` | Consulta anúncios brasileiros e detalha as vagas com a senioridade configurada dentro do período. |
