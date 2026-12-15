@@ -2,6 +2,8 @@
 
 Versão 1.5.0 · Guia de manutenção local · [Manual de uso](LEIA-ME.md)
 
+Este mapa acompanha o código-fonte local. O número da versão corresponde a `APP_VERSION`. Os ZIPs anteriores podem não incluir os recursos descritos.
+
 **Comece pelo sintoma.** A tabela aponta o primeiro arquivo a abrir e o ponto seguinte a conferir. Use Ctrl+F para localizar uma função neste mapa e procure por `def nome_da_funcao` no arquivo indicado. Os links abrem os arquivos do projeto.
 
 [Pastas e arquivos](#pastas-e-arquivos) · [Fluxos](#fluxos) · [Dados](#dados) · [Catálogo de funções](#catalogo) · [Manutenção e testes](#manutencao)
@@ -9,6 +11,8 @@ Versão 1.5.0 · Guia de manutenção local · [Manual de uso](LEIA-ME.md)
 | Quero investigar ou mudar | Comece aqui | Depois confira |
 |---|---|---|
 | Uma vaga não apareceu | [discovery.py](radar/discovery.py) → `buscar_vagas` e `filtrar_vaga` | Histórico de buscas → Motivos por vaga. Se o anúncio nem chegou ao filtro, examine o coletor. |
+| Média ausente ou vaga fora da lista de IA | [nvidia.py](radar/nvidia.py) → [web.py](radar/web.py) | Confira o par de notas, a candidatura e o arquivamento em `jobs`. |
+| Portal novo sem resultados | [recovery.py](radar/recovery.py) → [discovery.py](radar/discovery.py) | Confira o modo escolhido e os campos `sugestoes` e `triagem` do histórico. |
 | A nota parece errada | [matching.py](radar/matching.py) → `calcular_aderencia` | Catálogo, sinônimos, pesos, listas de competências e `listar_pendencias_aderencia`. |
 | A nota é boa, mas a vaga ficou pendente | [profile.py](radar/profile.py) → `comparar_perfil` | [views.py](radar/views.py) → `montar_pagina` e o valor de `jobs.profile_fit`. |
 | O site aparece como manual | [criteria.py](radar/criteria.py) → `identificar_painel` | `fontes_automaticas`, `listar_sites_de_carreira` e o ramo do provedor em `discovery.py`. |
@@ -24,6 +28,7 @@ Versão 1.5.0 · Guia de manutenção local · [Manual de uso](LEIA-ME.md)
 Radar-de-Vagas/
 ├── Iniciar.cmd                 Inicia o código local com py ou python
 ├── app.py                      Lê --abrir e chama iniciar_servidor
+├── testar_nvidia.py            Teste opcional com vaga fictícia e API real
 ├── Radar-de-Vagas.url          Atalho para o servidor na porta 8765
 ├── layout.html                 Estrutura da página, CSS e marcadores de conteúdo
 ├── criterios-padrao.json       Valores distribuídos para novas instalações
@@ -47,6 +52,8 @@ Radar-de-Vagas/
 │   ├── b3.py, workday.py       Coletores especializados
 │   ├── linkedin.py             Correspondência com anúncios do LinkedIn
 │   ├── contexto.py             Contrato de consulta e associação local de fontes
+│   ├── nvidia.py               Cliente NVIDIA NIM, classificação e notas
+│   ├── recovery.py             Links públicos e anúncios JobPosting
 │   └── brave_context.py        Fontes públicas para contextualizar a vaga
 ├── portatil/
 │   ├── gerar.py                Monta o ZIP com Python e pypdf
@@ -79,6 +86,8 @@ O ZIP é um produto da compilação. Edite os arquivos-fonte e gere o pacote nov
 | `/adicionar`, `/importar-b3` | Cadastro manual ou importação específica da B3. |
 | `/aderencia`, `/candidatura`, `/candidatura-linkedin` | Alteram a avaliação, a candidatura ou a origem no registro da vaga. |
 | `/buscar-linkedin`, `/analisar-brave` | Busca de anúncio correspondente ou de contexto público. |
+| `/nvidia` | `web.processar_ia` trata teste, desativação, avaliação individual e lote. A resposta é JSON. |
+| `/buscar` com `recuperar=avaliar` | `service.executar_acao` verifica consentimento e perfil antes de enviar a autorização a `discovery.buscar_vagas`. |
 
 ### Da fonte ao resultado
 
@@ -107,6 +116,27 @@ criteria.fontes_automaticas + termos da Gupy
 - A comparação com o currículo pode gerar revisão. A nota mínima, duas competências identificadas e ao menos uma competência profissional continuam sendo exigidas na busca automática.
 - A simulação usa os campos em edição e para no primeiro filtro reprovado. Quando encontra um link já salvo, usa a cópia local. Ela não grava vagas, não verifica se o coletor encontrará o anúncio na próxima busca e não aplica a decisão manual já salva.
 
+### Da análise à lista de IA
+
+1. `views.barra_ia` reúne de um a quatro IDs da mesma lista. `GET /?view=analise-ia&id=1&id=2` abre a prévia local com o perfil compartilhado e as descrições editáveis.
+2. `POST /nvidia` exige o token local. A análise requer autorização e o modelo ativo. `web.processar_ia` calcula a nota local com a descrição salva. A NVIDIA recebe os textos revisados, sem a nota do Radar.
+3. Na análise individual, `pontuar` interpreta a primeira linha da resposta. Em lote, `analisar_lote` confere o conjunto de IDs antes de gravar. Uma resposta fora de ordem é aceita. IDs ausentes, repetidos ou desconhecidos invalidam o lote. Uma nota nula deixa a vaga pendente.
+4. `database.salvar_notas_ia` grava o par completo e limpa o indicador de análise na busca. `listar_vagas` calcula `media_ia` com divisão por 2,0. `view=aderentes-ia` exige média ≥ `LIMITE_IA` (75), exclui candidaturas e arquivamentos e ordena por média decrescente.
+
+### Recuperação durante a busca
+
+O formulário envia `recuperar`. O navegador guarda o modo na aba e solicita nova autorização a cada envio de perfil.
+
+| Valor | Caminho |
+|---|---|
+| Vazio | Coletores habituais. Com Brave, Workday tenta confirmar os anúncios encontrados no índice. |
+| `publico` | Para portais sem coletor, lê a página e, se habilitada, consulta a Brave. Para integrações com erro, usa a Brave ou tenta a página quando o erro permite. |
+| `ia` | Acrescenta triagem de até 24 sugestões públicas sem currículo. |
+| `avaliar` | O serviço converte para `ia` com autorização explícita. `avaliar_sugestoes` seleciona anúncios novos com trecho e nota local calculável e envia lotes de até quatro. |
+
+A recuperação ocorre antes da transação de escrita. Nesse caminho, o Radar insere apenas sugestões com média ≥ 75%, sem exigir a data de publicação ou repetir os filtros da coleta direta. O anúncio recebe `ia_na_busca=1` e pode ter descrição parcial. A lista exibe o asterisco. O histórico mantém os links para conferência e pode incluir notas de sugestões abaixo do corte.
+
+
 ## Dados
 
 | Instalação | Onde procurar |
@@ -120,6 +150,7 @@ criteria.fontes_automaticas + termos da Gupy
 | Tabela SQLite | Conteúdo e cuidados |
 |---|---|
 | `jobs` | Vagas, links, candidaturas e decisão manual. `profile_fit` nulo usa a classificação automática, 1 indica aprovação manual e 0 indica arquivamento manual. `applied` controla a candidatura separadamente. |
+| `jobs` · avaliação | `preparar_banco` acrescenta `nota_radar` e `nota_ia` (0 a 100 ou nulo) e `ia_na_busca` (padrão 0). O parecer textual não é persistido. |
 | `settings` | Pares de chave e valor, incluindo `perfil_curriculo`, `busca_executada` e possíveis valores antigos de configuração. |
 | `search_history` | Horário, janela em horas e relatório JSON. `sources` guarda contagens, `added_job_ids` aponta para novas vagas, `review_links` lista links para conferência e `decisions` registra descartes, duplicatas e revisões. Relatórios antigos podem não ter todas as chaves. |
 | `brave_context` | Fontes relacionadas por `job_id`, armazenadas em `fontes`. |
@@ -140,6 +171,8 @@ HASH_SCRIPT_BUSCA é calculado a partir do script de views.py. Se o JavaScript p
 |---|---|
 | `ler_upload(content_type, body)` | Interpreta o formulário multipart do currículo e extrai o arquivo. |
 | `class Handler` | Recebe as requisições HTTP do navegador local. |
+| `carregar_selecao(ids)` | Confere os IDs e recupera cada vaga no banco. |
+| `processar_ia(fields)` | Calcula as notas locais, associa respostas por ID e salva os pares completos. |
 | `Handler.enviar_html(self, body, status=200)` | Envia uma resposta HTML com os cabeçalhos do servidor local. |
 | `Handler.host_permitido(self)` | Verifica se o host corresponde aos endereços locais permitidos. |
 | `Handler.do_GET(self)` | Carrega os dados e apresenta a lista solicitada na página inicial. |
@@ -182,15 +215,30 @@ Confira APP_VERSION, DB, PORT, SEARCH_PERIODS, LABELS e CRITERIOS_EDITAVEIS. A p
 
 A função interna `coletar_fonte` escolhe o coletor. Para investigar uma migração de portal, compare a URL de candidatura no site oficial com o painel resolvido por `identificar_painel`. Confira também os cadastros antigos em `fontes_automaticas`, que converte Greenhouse/nubank para Ashby e elimina consultas repetidas por provedor e painel. Consulte a [tabela de fontes e limitações](LEIA-ME.md#portais-externos).
 
-Com `usar_brave=True` e chave disponível, cada portal manual gera uma consulta `brave-web`. Os links únicos vão para `review_links` sem passar por `filtrar_vaga` ou `inserir_vaga`. Já o provedor `brave` tenta confirmar os anúncios no Workday. O teste `test_portal_externo_brave` usa respostas simuladas e verifica a ativação opcional, o domínio, a deduplicação e a ausência de inserções.
+Com Brave ativa, fontes manuais geram consultas `brave-web`. O Radar registra os links em `review_links`. Nos modos de recuperação, `sugestoes` também guarda a origem e o trecho. A classificação de links por si só não insere vagas.
 
 A busca trabalha com até seis consultas simultâneas e grava vagas e relatório na mesma transação.
 
 | Função ou classe | Responsabilidade |
 |---|---|
 | `filtrar_vaga(cargo, localizacao, data, descricao, provedor, criterios, inicio, agora, detalhes=None, etapas=None)` | Aplica os mesmos filtros a vagas coletadas e salvas. |
-| `buscar_vagas(criterios, agora=None, horas=24, perfil=None, *, usar_brave=False)` | Orquestra a coleta, aplica os critérios e salva as vagas elegíveis. |
+| `buscar_vagas(criterios, agora=None, horas=24, perfil=None, *, usar_brave=False, recuperar='', autorizacao=None)` | Orquestra a coleta, aplica os critérios e salva as vagas elegíveis. |
+| `avaliar_sugestoes(sugestoes, criterios, autorizacao)` | Avalia apenas anúncios novos com evidência pública e nota local. |
 | `buscar_vagas.coletar_fonte(consulta)` | Consulta uma fonte e retém os resultados obtidos antes de uma falha. |
+
+### [radar/nvidia.py](radar/nvidia.py)
+
+| Função | Responsabilidade |
+|---|---|
+| `estado()` e `executar(campos, vagas=None)` | Informam a disponibilidade e o modelo, testam a chave e controlam o envio. A chave permanece na memória do processo. |
+| `testar` e `consultar` | Usam o endpoint fixo da NVIDIA sem seguir redirecionamentos. [testar_nvidia.py](testar_nvidia.py) reutiliza o teste sem abrir o banco. |
+| `triar_publicacoes` | Classifica títulos e trechos por identificador, sem enviar currículo ou URLs como campos. |
+| `validar_ids`, `analisar_lote` e `pontuar` | Validam a seleção, conferem a resposta e interpretam notas individuais. |
+
+### [radar/recovery.py](radar/recovery.py)
+
+`coletar_pagina` faz uma leitura HTTPS com IPv4 público e limite de 1.500.000 bytes. `Pagina` reconhece links do mesmo domínio e dados estruturados `JobPosting`. Não executa JavaScript nem segue redirecionamentos. Após HTTP 401, 403 ou 429 na integração, a recuperação sem Brave evita nova leitura da página.
+
 
 ### [radar/simulation.py](radar/simulation.py)
 
@@ -247,6 +295,7 @@ ATIVIDADES contém as expressões de reconhecimento. SECAO_ATIVIDADES, SECAO_SEG
 | `cadastrar_vaga_manual(job)` | Grava uma vaga manual em uma transação própria. |
 | `importar_vaga_b3_aderente(job)` | Salva o anúncio com avaliação manual, preservando candidaturas existentes. |
 | `buscar_vaga_por_id(job_id)` | Recupera uma vaga pela chave primária local. |
+| `salvar_notas_ia(job_id, radar, ia)` | Substitui as notas e informa se a vaga está na lista de IA. |
 | `ler_contexto_brave(job_id)` | Lê as fontes já associadas à vaga. |
 | `salvar_contexto_brave(job_id, fontes)` | Persiste as fontes de contexto consultadas. |
 | `salvar_link_linkedin_encontrado(job_id, url)` | Registra o endereço confirmado pela busca de correspondências. |
@@ -368,14 +417,17 @@ O JavaScript fica em SCRIPT_INDICADOR_BUSCA. atualizar recalcula o resumo e sina
 | `destacar_termos(text, terms)` | Destaca competências preservando a grafia original e escapando o texto. |
 | `montar_descricao_vaga(descricao, competencias, destaques)` | Gera o texto da vaga com destaques. |
 | `montar_relacoes_com_curriculo(pares)` | Exibe pares de trechos da vaga e do perfil. |
-| `link_analise_brave(job)` | Cria um link para a análise contextual da vaga. |
+| `link_analise_brave(job, individual=True)` | Cria um link para a análise contextual da vaga. |
+| `resumo_para_ia` e `montar_ia` | Preparam o perfil, a configuração e a revisão de uma ou mais vagas. |
+| `selecionar_ia` e `barra_ia` | Associam as caixas ao formulário de seleção. |
+| `montar_recuperadas` | Mostra as sugestões dentro do histórico de buscas. |
 | `montar_analise_brave(vaga, fontes, perfil)` | Apresenta fontes externas e evidências do perfil. |
 | `faixa_de_nota(pct)` | Devolve a faixa de nota usada pelos filtros da interface. |
 | `url_do_painel(band, filters)` | Gera o endereço do painel preservando os filtros preenchidos. |
 | `termos_do_painel(row)` | Identifica a empresa, as competências e as lacunas associadas à vaga. |
 | `filtrar_vagas_do_painel(rows, filters)` | Mantém as vagas que atendem a todas as seleções do painel. |
 | `opcoes_de_filtro_do_painel(rows, band, mode, filters)` | Gera filtros combináveis com contagens e barras por competência e lacuna. |
-| `montar_vaga_do_painel(row, new_ids)` | Mostra uma vaga na tabela com seus motivos e descrição expansível. |
+| `montar_vaga_do_painel(row, new_ids, context)` | Mostra uma vaga na tabela com seus motivos e descrição expansível. |
 | `montar_grafico_publicacoes(adherent, applied)` | Compara as contagens pela data de publicação dos anúncios. |
 | `montar_grafico_competencias(rows, band, mode, facets)` | Lista as competências mais frequentes na seleção do painel. |
 | `montar_painel(rows, band, filters, history)` | Gera o resumo interativo e a lista de vagas com os filtros selecionados. |
@@ -389,7 +441,7 @@ O JavaScript fica em SCRIPT_INDICADOR_BUSCA. atualizar recalcula o resumo e sina
 | `montar_sobre()` | Apresenta o guia de uso da versão instalada. |
 | `montar_menu(view)` | Agrupa as páginas e expande o grupo da página atual. |
 | `montar_menu.link(key, label)` | Cria uma entrada de navegação e marca a página atual. |
-| `montar_pagina(cfg, jobs, notice='', view='aderentes', hours=168, band='', dashboard_filters=None, history=(), history_period=None, perfil=None, analise_brave=None)` | Aplica os filtros de apresentação e compõe o HTML da página. |
+| `montar_pagina(cfg, jobs, notice='', view='aderentes', hours=168, band='', dashboard_filters=None, history=(), history_period=None, perfil=None, analise_brave=None, vaga_ia=None)` | Aplica os filtros de apresentação e compõe o HTML da página. |
 
 ### [test_radar.py](test_radar.py)
 
@@ -401,6 +453,9 @@ O JavaScript fica em SCRIPT_INDICADOR_BUSCA. atualizar recalcula o resumo e sina
 | `TestRadar.test_simulacao(self)` | Testa aprovação, rejeição e ausência de alterações persistentes. |
 | `TestRadar.test_link(self, coleta)` | Testa uma resposta simulada do Bradesco e um endereço incompatível. |
 | `TestRadar.test_revisao(self, coleta, *_)` | Confere classificação, duplicatas, motivos, histórico e telas de revisão. |
+| `TestNvidia` | Confere autorização, preservação da chave em falhas, prévia e médias. |
+| `TestRadar.test_lote_ia` e `test_lista_ia` | Verificam envio único do perfil, associação por ID, corte e ordenação. |
+| `TestRadar.test_analise_na_busca` | Verifica inclusão com 75%, exclusão com 74,5% e indicação de origem. |
 
 ### [portatil/gerar.py](portatil/gerar.py)
 
@@ -441,7 +496,7 @@ WHERE source_id = 'cornerstone:bradesco:95798'
 ### 3. Adicionar um portal
 
 1. Confira se o endereço já é aceito por `criteria.identificar_painel`. Um painel compatível pode precisar apenas de cadastro na interface.
-2. Se for um provedor novo, implemente o coletor com o contrato de sete campos. Verifique paginação, data, ID, localização e tratamento de falhas. Quando houver pré-filtro de nível, reutilize `aceita_senioridade`.
+2. Teste primeiro a recuperação genérica. Se precisar de uma integração direta nova, implemente o coletor com o contrato de sete campos. Verifique paginação, data, ID, localização e tratamento de falhas. Quando houver pré-filtro de nível, reutilize `aceita_senioridade`.
 3. Registre o provedor em `criteria.py` e no despacho de `discovery.buscar_vagas.coletar_fonte`. Atualize o endereço apresentado por `listar_sites_de_carreira`. Para uma integração fixa, confira também `PORTAL_SOURCES`.
 4. Se a integração aceitar links individuais, valide o domínio e o formato do caminho em `simulation.consultar_link`. Atualize o texto de ajuda do simulador. Use `identity.py` para reconciliar variantes do mesmo anúncio.
 5. Teste com respostas locais controladas, incluindo página vazia, anúncio repetido, data ausente e falha no meio da coleta.
@@ -469,6 +524,8 @@ python app.py --abrir
 Esse isolamento separa os arquivos locais. O botão **Buscar vagas** ainda pode consultar portais externos. Para um teste sem rede, escolha **Preencher manualmente** no simulador. Os testes de `test_radar.py` usam dados temporários e respostas simuladas.
 
 ### 5. Entregar uma nova versão
+
+Antes de preparar o commit, confira `git status --short`. As pastas locais `.agents/`, `.claude/` e `.impeccable/` estão ignoradas na raiz. O documento `PRODUCT.md` e os módulos Python continuam versionáveis.
 
 - Confira a versão em `radar/config.py`, o manual e as referências neste mapa. Ao incluir um módulo, registre a função de entrada e quem a chama.
 - Teste a instalação limpa e a migração de uma cópia dos dados antigos. Mudanças de esquema devem passar por `database.preparar_banco`.

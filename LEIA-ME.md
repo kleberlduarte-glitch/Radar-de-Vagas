@@ -2,9 +2,9 @@
 
 [Mapa do código e guia de manutenção](LEIA-ME_MAPS.md)
 
-O Radar de Carreira é um painel local para encontrar vagas sênior, comparar os requisitos dos anúncios com as competências do seu perfil e acompanhar candidaturas em um só lugar.
+O Radar de Carreira é um painel local para encontrar vagas de diferentes níveis de senioridade, comparar os requisitos dos anúncios com as competências do seu perfil e acompanhar candidaturas em um só lugar.
 
-[Mapa da aplicação](#mapa-da-aplicação) · [Guia de versionamento](#guia-de-versionamento) · [Plano da versão 2.0](#plano-da-versão-20)
+[Análise com IA](#análise-com-ia) · [Portais externos](#portais-externos) · [Mapa da aplicação](#mapa-da-aplicação) · [Guia de versionamento](#guia-de-versionamento) · [Plano da versão 2.0](#plano-da-versão-20)
 
 ## O que o Radar faz
 
@@ -12,6 +12,7 @@ O Radar de Carreira é um painel local para encontrar vagas sênior, comparar os
 | --- | --- |
 | Busca de vagas | Consultar Greenhouse, Ashby, Gupy e portais de carreira integrados. Filtrar por período, cargo, localização e aderência. O SQLite evita registros duplicados. |
 | Aderência | Ver a nota, as competências reconhecidas, as lacunas e a explicação da classificação. |
+| Análise com IA | Selecionar até quatro vagas, revisar o perfil uma vez e comparar as notas da NVIDIA e do Radar. |
 | Dashboard | Consultar vagas novas, aderentes e candidaturas marcadas. Combinar filtros de empresa, competência, lacuna e faixa de nota. |
 | Listas | Acessar vagas salvas, afirmativas para PcD, empresas de interesse e vagas para revisão. |
 | Empresas e critérios | Cadastrar portais, identificar painéis da Gupy e da Greenhouse pelo link e editar cargos, locais, palavras-chave, competências e nota mínima. |
@@ -26,7 +27,7 @@ Em **Histórico de buscas**, cada fonte mostra o tempo de coleta em segundos, o 
 
 Uma vaga já salva ou inserida antes por outra fonte reduz o percentual de novas. Compare períodos equivalentes e confira o status. Uma consulta incompleta preserva os resultados já entregues. Em caso de HTTP 429, aguarde antes de repetir ou consulte o painel da empresa pelo link cadastrado.
 
-A Brave começa desmarcada em cada busca. A OpenAI ainda não está conectada. Para atualizar a edição portátil, feche o Radar, faça backup da pasta de dados, extraia o ZIP 1.5.0 em uma nova pasta e execute **Abrir Radar.cmd**.
+A Brave começa desmarcada em cada busca. As mudanças de IA, recuperação e dashboard descritas neste guia estão no código-fonte. Os ZIPs já distribuídos não foram atualizados. Para atualizar a edição portátil, feche o Radar, faça backup da pasta de dados, extraia o ZIP 1.5.0 em uma nova pasta e execute **Abrir Radar.cmd**.
 
 A versão **1.4.0** inclui o simulador de vagas, os filtros agrupados, o perfil por currículo, novas fontes de vagas, importação manual da B3 pelo Histórico e o manual de uso em **Sobre**. A versão em execução aparece no rodapé.
 
@@ -62,6 +63,29 @@ Em cada resultado, expanda a vaga para ver a atividade em comum e os trechos da 
 
 Enquanto houver um perfil importado, a coleta automática e a lista Aderentes também usam a comparação de atividades. Vagas já registradas continuam disponíveis para revisão e decisões manuais. O Radar guarda no SQLite a origem e os trechos reconhecidos do perfil. Use **Remover perfil** para limpar o perfil ativo e voltar à classificação por palavras-chave. Inclua o banco em backups apenas se quiser manter esses trechos.
 
+## Análise com IA
+
+O Radar funciona sem a NVIDIA. Para ativar a análise externa, abra **Configuração → Inteligência artificial**, escolha Nemotron 3 Ultra ou Super, cole a chave e clique em **Testar e ativar**. O teste usa uma vaga fictícia. Se a conexão falhar, a configuração anterior permanece ativa.
+
+A chave digitada fica na memória do servidor até você desativá-la ou encerrar o processo. Fechar a aba não encerra o servidor. Se você definiu `NVIDIA_API_KEY`, o Radar volta a ler a variável na próxima inicialização. Não inclua chaves em arquivos do projeto.
+
+### Comparar vagas salvas
+
+1. Na mesma lista, marque de uma a quatro vagas e clique em **Analisar com IA** acima dos resultados.
+2. Confira o perfil compartilhado e cada descrição. A prévia aceita até 8.000 caracteres de perfil e 16.000 por anúncio. Confira os textos encurtados e retire informações pessoais. As edições valem apenas para a consulta.
+3. Autorize o envio e clique em **Enviar e analisar**. Para um lote, a NVIDIA recebe o perfil uma vez e todas as descrições na mesma chamada. A consulta pode consumir a cota da conta.
+4. Confira a nota e o parecer de cada vaga antes de sair da tela. O Radar salva as notas no banco local. O parecer não fica salvo.
+
+### Aderentes – Análise IA
+
+O Radar dá o mesmo peso às duas avaliações. Por exemplo, 100% do Radar e 75% da NVIDIA resultam em **87,5% de média**. A NVIDIA avalia os textos revisados sem receber a nota local. A nota do Radar usa a descrição original e os critérios locais.
+
+Em **Vagas → Aderentes – Análise IA**, aparecem as médias de **75% ou mais**, em ordem decrescente. A lista exclui vagas arquivadas e candidaturas marcadas. O corte de 75% independe da nota mínima da busca direta. Uma nova avaliação completa substitui a anterior. Uma resposta incompleta preserva o último par válido. Após mudar o perfil, analise novamente para atualizar a média.
+
+O **asterisco (\*)** antes do cargo significa “Vaga já analisada na busca”. A avaliação pode usar apenas um trecho público. Confira o anúncio completo, a data e a disponibilidade na fonte. Uma reanálise manual completa remove o asterisco.
+
+Se faltar uma nota, a média fica pendente. Se o lote voltar com identificadores ausentes, repetidos ou desconhecidos, confira a mensagem e tente novamente com menos vagas. Em caso de HTTP 403, confira a autorização da chave para o modelo escolhido. Em caso de HTTP 429, aguarde antes de repetir a consulta.
+
 ## Empresas e fontes
 
 Em **Parâmetros de busca**, use **Sites de carreira** para qualquer página de vagas. Informe a empresa e o endereço, com ou sem `https://`. Para atualizar o link, salve com o mesmo nome.
@@ -87,9 +111,20 @@ Na versão local, o Radar reconhece os portais abaixo. Os ZIPs portáteis gerado
 **Como procurar vagas em outro portal**
 
 1. Cadastre o nome da empresa e o endereço HTTPS da página de vagas. Confira em **Minhas empresas** se aparece **Busca automática** ou **Consulta manual**.
-2. Para pesquisar também os portais manuais, configure `BRAVE_SEARCH_API_KEY`, reinicie o Radar e marque **Usar Brave nesta busca**. A opção começa desmarcada a cada execução. Não é preciso usar a API da OpenAI.
-3. Clique em **Buscar vagas**. A Brave recebe o nome da empresa e o domínio do portal. Cada portal manual acrescenta uma consulta à sua cota, além das buscas de Workday e LinkedIn.
-4. Abra **Histórico → Para conferir**. A Brave pesquisa páginas indexadas no mesmo domínio. Pode trazer páginas gerais, anúncios encerrados ou vagas fora dos filtros e deixar de fora anúncios recentes. Confira a empresa, o cargo, a data e a disponibilidade no link original. Para salvar uma oportunidade, use **Adicionar vaga por link**.
+2. Escolha o modo de recuperação no cabeçalho. A aba lembra a escolha. Novos cadastros entram na próxima busca.
+3. Se quiser consultar também o índice da Brave, configure `BRAVE_SEARCH_API_KEY`, reinicie o Radar e marque **Usar Brave nesta busca**. A opção começa desmarcada. A Brave recebe termos como empresa e domínio. Essas consultas podem consumir cota.
+4. Clique em **Buscar vagas**. No modo com análise de perfil, revise os dados, autorize o envio para esta busca e clique em **Buscar e analisar**.
+
+| Modo | O que acontece |
+|---|---|
+| Sem recuperação extra | Usa os coletores habituais e a Brave quando marcada. |
+| Recuperar links públicos | Procura anúncios estruturados e links no HTML inicial da página cadastrada. Funciona sem chave da NVIDIA. |
+| Recuperar + NVIDIA (sem CV) | Envia até 24 títulos e trechos públicos para separar possíveis anúncios, páginas gerais, anúncios encerrados e casos incertos. Não calcula a aderência. |
+| Analisar na busca com IA | Após a triagem, compara anúncios novos com trecho e nota local calculável. Envia o perfil revisado uma vez por lote de até quatro vagas. Médias a partir de 75% entram em **Aderentes – Análise IA** com asterisco. |
+
+Os dois modos NVIDIA aparecem com a chave ativa. Em **Históricos → Histórico de buscas**, abra a execução e consulte **Para conferir** ou **Revisar sugestões públicas**. Para adicionar uma sugestão manualmente, abra o link original, confira e complete os dados em **Conferir e adicionar**.
+
+A recuperação lê o HTML público sem executar JavaScript ou seguir redirecionamentos. Para integrações com falha, usa a Brave quando habilitada. Sem Brave, evita nova consulta direta após HTTP 401, 403 ou 429. Nenhum modo garante acesso a uma página bloqueada.
 
 **Como interpretar uma busca com zero vagas**
 
@@ -101,7 +136,7 @@ Na versão local, o Radar reconhece os portais abaixo. Os ZIPs portáteis gerado
 
 A XP Inc é consultada via Greenhouse. A busca usa Eightfold para Mercado Livre, Cornerstone para Bradesco, Greenhouse para BTG Pactual e SmartRecruiters para Serasa Experian. A Serasa é consultada na listagem brasileira e usa a data de publicação do SmartRecruiters. O BTG segue a regra de primeira publicação do Greenhouse.
 
-Natura, Santander e Visa usam o coletor Workday. Ao clicar em **Buscar vagas**, o Radar percorre a listagem de cada painel em páginas de 20 anúncios, até o limite de 100 páginas, e consulta os detalhes dos cargos com a senioridade selecionada. Com a chave configurada e a opção Brave marcada, faz também uma consulta por painel no índice público e valida os links no Workday. O Histórico mostra as duas origens e reúne em **Para conferir** os anúncios compatíveis com os filtros de cargo e localização que ficaram sem data verificável. Quando o Workday informa somente o dia de publicação, o Radar compara as datas no fuso de São Paulo.
+Natura, Santander e Visa usam o coletor Workday. Ao clicar em **Buscar vagas**, o Radar percorre a listagem de cada painel em páginas de 20 anúncios, até o limite de 100 páginas, e consulta os detalhes dos cargos com a senioridade selecionada. No modo sem recuperação extra, com a chave configurada e a opção Brave marcada, faz também uma consulta por painel no índice público e valida os links no Workday. O Histórico mostra as duas origens e reúne em **Para conferir** os anúncios compatíveis com os filtros de cargo e localização que ficaram sem data verificável. Quando o Workday informa somente o dia de publicação, o Radar compara as datas no fuso de São Paulo.
 
 A B3 entra na busca automática com o endereço da lista **Todas as vagas**. O Radar segue a paginação, identifica cada anúncio pelo código da vaga e usa o campo **Data da publicação** na descrição. Como o portal informa apenas o dia, a comparação usa o calendário de São Paulo. Anúncios compatíveis com os filtros de cargo e localização que ficarem sem data verificável aparecem em **Para conferir**, no Histórico.
 
@@ -122,7 +157,7 @@ A busca automática lê os resultados públicos do portal por termo, sem login. 
 
 ## Período e aderência
 
-A primeira busca começa em 7 dias e as seguintes sugerem 24 horas. Os dois botões de busca usam o período selecionado, com opções de 24 horas, 3 dias, 7 dias e 10 dias. A coleta aplica a nota mínima a todas as vagas, inclusive PcD. Vagas já salvas podem ser consultadas na lista Todas. Expanda o resumo para ler o texto disponível e as competências.
+A primeira busca começa em 7 dias e as seguintes sugerem 24 horas. O seletor oferece 1 hora, 24 horas, 3 dias, 7 dias e 10 dias. A coleta direta aplica a nota mínima a todas as vagas, inclusive PcD. Vagas já salvas podem ser consultadas na lista Todas. Expanda o resumo para ler o texto disponível e as competências.
 
 O Mercado Livre usa o horário de publicação informado na listagem. O Bradesco publica somente a data no formato dia/mês/ano. Para essa fonte, são aceitos os dias de calendário que a janela selecionada toca no horário de Brasília, incluindo o primeiro e o último dia. Por isso, uma janela de 24 horas pode incluir anúncios de ontem e de hoje. O SQLite guarda a data do Bradesco com a precisão fornecida pelo portal. No Windows, o coletor do Bradesco usa o `curl.exe` para validar a conexão com os certificados do sistema.
 
@@ -134,7 +169,7 @@ Cada cartão mostra uma explicação abaixo da nota. Para vagas aderentes, a cai
 
 A aba **Histórico** abre com as buscas de hoje e dos seis dias anteriores, no horário de Brasília. Use **Semana anterior** e **Semana seguinte** para consultar outros períodos de 7 dias. Os registros anteriores permanecem no SQLite. Cada busca registra as fontes consultadas, as consultas incompletas, os anúncios recebidos, o primeiro critério que excluiu cada anúncio, as duplicatas e as vagas novas. **Recebidas** conta os anúncios retornados pelo coletor. As contagens da Gupy são por termo de busca e podem incluir anúncios da mesma empresa em termos diferentes.
 
-Novas execuções aparecem como **Busca unificada** no Histórico. A lista **Portais sem coleta direta** identifica empresas sem coletor integrado, mesmo quando a Brave encontra links para conferência. Vagas dessas empresas podem aparecer nos resultados da Gupy.
+O Histórico distingue **Busca unificada** de **Busca com perfil**. A lista **Portais sem coleta direta** identifica empresas sem coletor integrado, mesmo quando a Brave encontra links para conferência. Vagas dessas empresas podem aparecer nos resultados da Gupy.
 
 ## Critérios editáveis e dashboard
 
@@ -148,7 +183,9 @@ O arquivo criterios.json é criado ao lado do banco na primeira abertura. As con
 
 Após atualizar os arquivos Python, execute `Iniciar.cmd` e use a aba que ele abrir. Favoritos do navegador e o arquivo `Radar-de-Vagas.url` apontam para a porta 8765 e podem abrir uma instância anterior se ela ainda estiver em execução.
 
-- Os cartões **Novas na última busca**, **Vagas aderentes** e **Candidaturas marcadas** alternam a lista de vagas. **Consultas incompletas** abre a última execução no Histórico. As contagens de vagas acompanham os filtros. O total de consultas incompletas sempre se refere à última execução.
+- **Total de aderentes** reúne vagas com e sem candidatura. A lista abaixo mostra as que ainda estão disponíveis. **Candidaturas na seleção** acompanha os filtros e leva às candidaturas correspondentes. **Consultas incompletas** abre a última execução do histórico.
+- Use **Ver vagas** junto ao título para ir aos resultados. Marque **Já me candidatei** na própria vaga. **Desfazer** recupera a vaga sem perder os filtros.
+- Abra **Publicações e competências** para comparar os resultados. Quando há uma única data de publicação, o resumo mostra as contagens daquele dia.
 - A tabela coloca primeiro as vagas adicionadas pela última busca e ordena as vagas pela data de publicação mais recente. Cada vaga mostra empresa, local, nota e o principal motivo da classificação. Use **Ver detalhes** para ler a descrição e consultar competências e lacunas.
 - Os filtros recolhíveis ficam ao lado dos resultados e aparecem acima deles em telas estreitas. É possível combinar empresa, competência, lacuna e faixa de nota. As barras de competências e lacunas mostram quantas vagas cada opção retornaria com os demais filtros. Clique em um filtro ativo acima da tabela para removê-lo ou use **Limpar filtros** para manter só a lista selecionada.
 - O histórico agora registra quais vagas cada busca adicionou. Para uma execução anterior à atualização, o cartão mantém o total original, e a lista de vagas novas passa a funcionar na próxima busca.
@@ -190,9 +227,11 @@ O servidor escuta em `127.0.0.1`. O inicializador abre o navegador e pode usar o
 
 | Guia | Fluxo e resultado |
 | --- | --- |
-| Dashboard | Alternar entre vagas novas, aderentes e candidaturas. Combinar filtros de empresa, competência, lacuna e faixa de nota. Abrir o Histórico pelo indicador de consultas incompletas. |
+| Dashboard | Comparar o total de aderentes com as vagas disponíveis, filtrar resultados, marcar e desfazer candidaturas. |
 | Todas | Consultar todas as vagas salvas e filtrar pela faixa da nota. |
 | Aderentes | Abrir as vagas que atendem aos critérios atuais e expandir a explicação da nota. |
+| Aderentes – Análise IA | Consultar médias de pelo menos 75% e identificar análises feitas durante a busca. |
+| Inteligência artificial | Escolher modelo, testar a conexão e desativar a chave da sessão. |
 | Baixa aderência ou pendente | Revisar a classificação e o motivo da baixa aderência ou da falta de nota. |
 | Candidaturas | Consultar as vagas marcadas e a origem LinkedIn quando registrada. |
 | Afirmativas PcD | Ver vagas aderentes classificadas como afirmativas ou exclusivas para PcD. |
@@ -225,8 +264,8 @@ flowchart TD
     R --> S["Exibir resumo, resultados e histórico"]
 ```
 
-- A coleta automática exige senioridade no título, correspondência com cargo ou palavra-chave, localização conforme os critérios e data dentro da janela. As regras específicas de data e localização de cada fonte estão em [Período e aderência](#período-e-aderência).
-- A vaga precisa atingir a nota mínima, ter pelo menos duas competências identificáveis e incluir uma competência do perfil profissional. Requisitos, diferenciais e evidências de formação ou projetos têm pesos próprios. A nota é recalculada com os critérios atuais ao abrir as listas.
+- A coleta direta exige senioridade no título, correspondência com cargo ou palavra-chave, localização conforme os critérios e data dentro da janela. As regras específicas de data e localização de cada fonte estão em [Período e aderência](#período-e-aderência).
+- Na coleta direta, a vaga precisa atingir a nota mínima, ter pelo menos duas competências identificáveis e incluir uma competência do perfil profissional. Requisitos, diferenciais e evidências de formação ou projetos têm pesos próprios. A nota local é recalculada com os critérios atuais ao abrir as listas. A média com IA usa as notas salvas na última análise completa.
 - O relatório da execução e as vagas elegíveis são salvos na mesma transação. A busca de links do LinkedIn ocorre depois. No Histórico, o bloco de sete dias usa o horário da execução, enquanto a janela da busca usa a data de publicação dos anúncios.
 
 ### Cadastros e candidaturas
@@ -245,11 +284,12 @@ flowchart TD
 
 | Componente | Responsabilidade |
 | --- | --- |
-| `vagas.sqlite3` | Tabelas `jobs`, `search_history` e `settings`. Vagas, candidaturas, vínculos com o LinkedIn, relatórios e metadados de busca. |
+| `vagas.sqlite3` | Vagas e notas em `jobs`, perfil em `settings`, relatórios em `search_history` e fontes em `brave_context`. |
 | `criterios.json` | Configuração editável. Na primeira abertura, incorpora os critérios anteriores disponíveis no SQLite. |
 | `criterios-padrao.json` | Configuração inicial distribuída com o código. |
 | Portais de vagas | Fornecem os anúncios públicos que os coletores normalizam e encaminham para os filtros. |
 | Brave Search API | Recebe termos de pesquisa como título, empresa e domínio do portal para localizar anúncios no índice público. A chave vem da variável de ambiente `BRAVE_SEARCH_API_KEY`. |
+| NVIDIA NIM | Na triagem recebe títulos e trechos públicos. Na análise de aderência recebe também o perfil revisado e autorizado. |
 
 ## Guia de versionamento
 
@@ -319,6 +359,8 @@ Antes da implementação, definir o modelo de autenticação, a migração da in
 | `radar/providers.py` | Leitura dos anúncios públicos de Greenhouse, Ashby, Lever e Gupy. |
 | `radar/career_portals.py` | Coleta dos painéis Cornerstone, Eightfold e SmartRecruiters e configuração dos portais diretos. |
 | `radar/linkedin.py` | Localização de anúncios no índice público da Brave e associação de links às vagas. |
+| `radar/nvidia.py` | Conexão, triagem pública, análise individual e em lote. |
+| `radar/recovery.py` | Leitura de páginas públicas e extração de links e anúncios estruturados. |
 | `radar/matching.py` | Aderência, evidência profissional e classificação PcD. |
 | `radar/identity.py` e `radar/text.py` | Padronização de URLs e datas, comparação de termos e conversão de HTML em texto. |
 | `radar/database.py` e `radar/criteria.py` | Acesso ao SQLite e leitura, validação e gravação dos critérios. |

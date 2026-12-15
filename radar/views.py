@@ -6,6 +6,8 @@ from datetime import date, datetime, timedelta, timezone
 from html import escape
 from urllib.parse import urlencode
 
+from . import nvidia
+from .database import LIMITE_IA
 from .career_portals import BRAZIL_TIME
 from .config import chave_busca_linkedin, APP_NAME, APP_VERSION, CRITERIOS_EDITAVEIS, LABELS, ROOT, SEARCH_PERIODS, TOKEN
 from .criteria import listar_sites_de_carreira, site_integrado
@@ -17,6 +19,91 @@ from .text import contem_termo, listar_linhas_unicas, normalizar_texto
 
 
 SCRIPT_INDICADOR_BUSCA = r"""
+const selecaoIA = document.getElementById("selecao-ia");
+if (selecaoIA) {
+    const opcoes = Array.from(document.querySelectorAll(".ia-check"));
+    const limite = Number(selecaoIA.dataset.limite);
+    const atualizar = () => {
+        const total = opcoes.filter(c => c.checked).length;
+        selecaoIA.querySelector("output").textContent = total + " de " + limite + " selecionadas";
+        selecaoIA.querySelector("button").disabled = !total || total > limite;
+        for (const c of opcoes) c.disabled = !c.checked && total >= limite;
+    };
+    opcoes.forEach(c => c.addEventListener("change", atualizar));
+    window.addEventListener("pageshow", atualizar);
+    atualizar();
+}
+function exibirLote(destino, itens) {
+    destino.replaceChildren();
+    for (const item of itens) {
+        const bloco = document.createElement("section");
+        const titulo = document.createElement("h3");
+        titulo.textContent = item.titulo;
+        const notas = document.createElement("strong");
+        const pct = n => Number.isFinite(n) ? n.toLocaleString("pt-BR") + "%" : "Pendente";
+        notas.textContent = "Radar " + pct(item.radar) + " · IA " + pct(item.ia) + " · Média " + pct(item.media);
+        const estado = document.createElement("p");
+        estado.textContent = item.aviso || (item.na_lista ? "Em Aderentes – Análise IA" : "Notas salvas. Fora da lista prioritária.");
+        const texto = document.createElement("p");
+        texto.textContent = item.texto;
+        bloco.append(titulo, notas, estado, texto);
+        destino.append(bloco);
+    }
+    const link = document.createElement("a");
+    link.href = "/?view=aderentes-ia";
+    link.textContent = "Ver Aderentes – Análise IA";
+    destino.append(link);
+}
+document.querySelectorAll(".ia-form").forEach(form => {
+    form.addEventListener("submit", async evento => {
+        evento.preventDefault();
+        const resultado = document.getElementById("ia-resultado");
+        const dados = new URLSearchParams(new FormData(form));
+        const acao = evento.submitter.value;
+        const notas = document.getElementById("ia-notas");
+        if (notas) {
+            notas.hidden = true;
+            document.getElementById("ia-lista").hidden = true;
+        }
+        dados.set("acao", acao);
+        const botoes = form.querySelectorAll("button");
+        botoes.forEach(b => b.disabled = true);
+        if (form.elements.chave) form.elements.chave.value = "";
+        if (form.elements.autorizar) form.elements.autorizar.checked = false;
+        resultado.textContent = acao === "lote" ? "Analisando as vagas em uma única consulta…" : acao === "analisar" ? "Analisando a vaga…" : "Atualizando configuração…";
+        try {
+            const res = await fetch("/nvidia", {method:"POST", body:dados});
+            if (!res.ok) throw new Error();
+            const resposta = await res.json();
+            if (resposta.resultados) exibirLote(resultado, resposta.resultados);
+            else resultado.textContent = resposta.erro || resposta.texto;
+            if (notas && !resposta.erro) {
+                for (const campo of ["radar", "ia", "media"]) {
+                    const valor = resposta[campo];
+                    document.getElementById("nota-" + campo).textContent =
+                        Number.isFinite(valor) ? valor.toLocaleString("pt-BR") + "%" : "Pendente";
+                }
+                notas.hidden = false;
+                document.getElementById("ia-destino").textContent = resposta.aviso ||
+                    (resposta.na_lista ? "Vaga em Aderentes – Análise IA." : "Notas salvas. Vaga fora da lista prioritária.");
+                document.getElementById("ia-lista").hidden = false;
+            }
+            if (!resposta.erro && ["testar", "remover"].includes(acao)) {
+                const ativa = acao !== "remover";
+                document.getElementById("ia-estado").textContent = ativa ? "Chave configurada" : "Sem chave ativa";
+                form.querySelector('[value="remover"]').hidden = !ativa;
+                if (!ativa) form.elements.modelo.selectedIndex = 0;
+            }
+        } catch {
+            resultado.textContent = "Confira se o Radar está aberto e atualize a página.";
+        } finally {
+            botoes.forEach(b => b.disabled = false);
+            (notas && !notas.hidden ? notas : resultado).focus();
+        }
+    });
+});
+const filtrosPainel = document.getElementById("filtros-painel");
+if (filtrosPainel && matchMedia("(max-width: 1040px)").matches) filtrosPainel.open = false;
 const filtros = document.getElementById("filtros");
 if (filtros) {
     const el = id => document.getElementById(id);
@@ -152,7 +239,23 @@ document.querySelectorAll(".decisoes").forEach(box => {
     mais.addEventListener("click", mostrar);
 });
 const formularioBusca = document.querySelector("form.search");
+const recuperacao = formularioBusca.elements.recuperar;
+try {
+    const modo = sessionStorage.getItem("radar-recuperacao");
+    if (Array.from(recuperacao.options).some(o => o.value === modo)) recuperacao.value = modo;
+    recuperacao.addEventListener("change", () => {
+        try { sessionStorage.setItem("radar-recuperacao", recuperacao.value); } catch {}
+    });
+} catch {}
 const botaoBusca = formularioBusca.querySelector('button[type="submit"]');
+const revisaoBusca = document.getElementById("revisao-busca");
+if (revisaoBusca) {
+    revisaoBusca.querySelector("button[type=button]").onclick = () => revisaoBusca.close();
+    revisaoBusca.addEventListener("close", () => {
+        revisaoBusca.querySelector("fieldset").disabled = true;
+        formularioBusca.elements.consentir_busca.checked = false;
+    });
+}
 const indicadorBusca = formularioBusca.querySelector(".indicador-busca");
 
 formularioBusca.addEventListener("submit", (evento) => {
@@ -160,12 +263,28 @@ formularioBusca.addEventListener("submit", (evento) => {
         evento.preventDefault();
         return;
     }
+    const dialogo = document.getElementById("revisao-busca");
+    if (recuperacao.value === "avaliar" && dialogo && evento.submitter !== dialogo.querySelector("button[type=submit]")) {
+        evento.preventDefault();
+        dialogo.querySelector("fieldset").disabled = false;
+        dialogo.showModal();
+        return;
+    }
+    if (dialogo && dialogo.open) {
+        dialogo.querySelector("button[type=submit]").textContent = "Buscando e analisando…";
+        dialogo.querySelector("button[type=button]").disabled = true;
+    }
     botaoBusca.disabled = true;
     indicadorBusca.classList.add("buscando");
     indicadorBusca.querySelector('[role="status"]').textContent = "Buscando vagas…";
 });
 
 window.addEventListener("pageshow", () => {
+    if (revisaoBusca) {
+        if (revisaoBusca.open) revisaoBusca.close();
+        revisaoBusca.querySelector("button[type=submit]").textContent = "Buscar e analisar";
+        revisaoBusca.querySelector("button[type=button]").disabled = false;
+    }
     botaoBusca.disabled = false;
     indicadorBusca.classList.remove("buscando");
     indicadorBusca.querySelector('[role="status"]').textContent = "";
@@ -254,8 +373,106 @@ def montar_relacoes_com_curriculo(pares):
     return f'<div class="relacoes-curriculo"><h3>Atribuições relacionadas ao currículo</h3><ul>{itens}</ul></div>'
 
 
-def link_analise_brave(job):
-    return f'<p><a href="/?view=analise-brave&amp;id={job["id"]}">Analisar com Brave</a></p>'
+def resumo_para_ia(cfg, perfil):
+    partes = ["Competências declaradas: " + ", ".join(listar_linhas_unicas(cfg["competencias"]))]
+    if perfil:
+        partes.extend(dict.fromkeys(t["texto"] for valor in perfil["atividades"].values()
+                                    for t in trechos_do_perfil(valor) if t["texto"]))
+    resumo = "\n".join(partes) if len(partes) > 1 or listar_linhas_unicas(cfg["competencias"]) else ""
+    return resumo
+
+
+def montar_ia(cfg, perfil, vaga):
+    ativa, modelo = nvidia.estado()
+    resultado = '<div class="ia-output" id="ia-resultado" role="status" tabindex="-1"></div>'
+    if vaga is None:
+        opcoes = montar_opcoes(nvidia.MODELOS.items(), modelo)
+        campos = f"""<label for="modelo">Modelo</label><select name="modelo" id="modelo">{opcoes}</select>
+            <label for="chave">Chave da API NVIDIA</label>
+            <input type="password" id="chave" name="chave" autocomplete="off"
+                   placeholder="{"Deixe em branco para usar a chave ativa" if ativa else "Cole sua chave aqui"}">
+            <p>O teste envia uma vaga fictícia à NVIDIA. A chave digitada fica na memória até encerrar o Radar.</p>
+            <div class="ia-actions"><button type="submit" value="testar">Testar e ativar</button>
+            <button type="submit" class="outline" value="remover" {"" if ativa else "hidden"}>Desativar chave</button></div>"""
+        return f"""<h1>Inteligência artificial</h1><section class="panel ia-box"><h2>NVIDIA NIM</h2>
+            <p id="ia-estado">{"Chave configurada" if ativa else "Sem chave ativa"}</p>
+            {montar_formulario("nvidia", campos, "ia-form")}{resultado}
+            <p>Marque até quatro vagas na lista e escolha “Analisar com IA” para revisar o envio.</p>
+            <a href="/?view=aderentes">Ver vagas aderentes</a></section>"""
+    vagas = vaga if isinstance(vaga, list) else [vaga]
+    vaga = vagas[0]
+    header = f"""<h1>Analisar com IA</h1><section class="panel ia-box">
+        <h2>{str(len(vagas)) + " vagas · 1 perfil" if len(vagas) > 1 else escapar_html(vaga["title"] + " · " + vaga["company"])}</h2>
+        <p>NVIDIA · {nvidia.MODELOS[modelo]} · <a href="/?view=nvidia">Configurar IA</a></p>"""
+    if not ativa:
+        return header + '<p>Ative a chave em Configurar IA e volte a esta vaga. Nenhum dado foi enviado.</p></section>'
+    anuncio = vaga["title"] + "\n" + (vaga["description"] or "")
+    resumo = resumo_para_ia(cfg, perfil)
+    if len(vagas) > 1:
+        ids = ",".join(str(v["id"]) for v in vagas)
+        descricoes = []
+        cortado = len(resumo) > 8000
+        for numero, v in enumerate(vagas, 1):
+            texto = v["title"] + "\n" + (v["description"] or "")
+            cortado |= len(texto) > 16000
+            descricoes.append(f"""<label for="vaga_{v['id']}">{numero}. {escapar_html(v["title"])} · {escapar_html(v["company"])}</label>
+                <textarea id="vaga_{v['id']}" name="vaga_{v['id']}" rows="5" maxlength="16000" required>{escapar_html(texto[:16000])}</textarea>""")
+        aviso = "Alguns textos foram encurtados. Confira os trechos essenciais." if cortado else ""
+        campos = f"""{montar_campos_ocultos({"modelo": modelo, "ids": ids})}
+            <label for="ia-perfil">Perfil compartilhado · até 8.000 caracteres</label>
+            <textarea id="ia-perfil" name="perfil" rows="6" maxlength="8000" required>{escapar_html(resumo[:8000])}</textarea>
+            <h3>Descrições · até 16.000 caracteres por vaga</h3>
+            {"".join(descricoes)}
+            <label class="ia-consent"><input type="checkbox" name="autorizar" value="sim" required autocomplete="off">
+            Autorizo o envio do perfil e das {len(vagas)} vagas à NVIDIA nesta consulta.</label>
+            <button type="submit" value="lote">Enviar e analisar {len(vagas)} vagas</button>"""
+        return header + f"""<p>O perfil será enviado uma vez para todas as vagas. Revise os textos e remova dados pessoais. {aviso}</p>
+            <p>O Radar guarda as notas por vaga. Médias de {LIMITE_IA}% ou mais seguem a regra de Aderentes – Análise IA.</p>
+            {montar_formulario("nvidia", campos, "ia-form")}<h2>Pareceres por vaga</h2>{resultado}</section>"""
+    aviso = ("Textos encurtados para a prévia. Confira se os trechos essenciais estão presentes."
+             if len(anuncio) > 16000 or len(resumo) > 8000 else "")
+    campos = f"""<input type="hidden" name="modelo" value="{modelo}">
+        <input type="hidden" name="id" value="{vaga['id']}">
+        <label for="ia-vaga">Vaga · até 16.000 caracteres</label>
+        <textarea id="ia-vaga" name="vaga" rows="7" maxlength="16000" required>{escapar_html(anuncio[:16000])}</textarea>
+        <label for="ia-perfil">Competências e experiências · até 8.000 caracteres</label>
+        <textarea id="ia-perfil" name="perfil" rows="6" maxlength="8000" required>{escapar_html(resumo[:8000])}</textarea>
+        <label class="ia-consent"><input type="checkbox" name="autorizar" value="sim" required autocomplete="off">
+        Autorizo o envio destes dois textos à NVIDIA para esta análise.</label>
+        <button type="submit" value="analisar">Enviar e analisar</button>"""
+    return header + f"""<p>Revise os textos e remova dados pessoais. As edições valem só para esta consulta. {aviso}</p>
+        {montar_formulario("nvidia", campos, "ia-form")}
+        <h2>Aderência à vaga</h2>
+        <p>A média usa 50% da nota original do Radar e 50% da avaliação dos textos revisados.
+        O Radar salva apenas as duas notas da última análise completa. Vagas disponíveis com média
+        de {LIMITE_IA}% ou mais entram em Aderentes – Análise IA.</p>
+        <div id="ia-notas" tabindex="-1" role="status" hidden>
+            <div>Radar<strong id="nota-radar"></strong></div>
+            <div>IA<strong id="nota-ia"></strong></div>
+            <div>Média<strong id="nota-media"></strong></div>
+        </div>
+        <p id="ia-lista" hidden><span id="ia-destino"></span>
+        <a href="/?view=aderentes-ia">Ver lista</a></p>
+        <h2>Parecer da IA</h2>
+        {resultado}</section>"""
+
+
+def barra_ia():
+    return f"""<form id="selecao-ia" class="ia-bar" method="get" action="/" data-limite="{nvidia.MAX_VAGAS}">
+        <input type="hidden" name="view" value="analise-ia">
+        <button type="submit" disabled>Analisar com IA</button>
+        <output aria-live="polite">0 de {nvidia.MAX_VAGAS} selecionadas</output></form>"""
+
+
+def selecionar_ia(job):
+    nome = escapar_html(job["title"] + " · " + job["company"])
+    return (f'<input type="checkbox" class="ia-check" form="selecao-ia" name="id" value="{job["id"]}" '
+            f'aria-label="Selecionar para análise com IA: {nome}">')
+
+
+def link_analise_brave(job, individual=True):
+    ia = f' · <a href="/?view=analise-ia&amp;id={job["id"]}">Analisar com IA</a>' if individual else ""
+    return f'<p><a href="/?view=analise-brave&amp;id={job["id"]}">Analisar com Brave</a>{ia}</p>'
 
 
 def montar_analise_brave(vaga, fontes, perfil):
@@ -361,7 +578,13 @@ def opcoes_de_filtro_do_painel(rows, band, mode, filters):
     return "".join(panels)
 
 
-def montar_vaga_do_painel(row, new_ids):
+def acao_painel(job, context):
+    fields = montar_campos_ocultos(context | {"id": job["id"], "applied": int(not job["applied"])})
+    label = "Desfazer" if job["applied"] else "Já me candidatei"
+    return montar_formulario("candidatura", fields + montar_botao(label, "outline"), "dash-action")
+
+
+def montar_vaga_do_painel(row, new_ids, context):
     """Mostra uma vaga na tabela com seus motivos e descrição expansível."""
     job, pct, matches, missing, partial, pares, destaques, issues = row
     new = '<span class="dash-new">Nova</span>' if job["id"] in new_ids else ""
@@ -373,13 +596,14 @@ def montar_vaga_do_painel(row, new_ids):
                                            ("Evidência parcial", partial), ("Critérios pendentes", issues))
                       if terms)
     details += montar_relacoes_com_curriculo(pares)
-    details += link_analise_brave(job)
+    details += link_analise_brave(job, False)
     if job["description"].strip():
         details += f'<div class="description">{montar_descricao_vaga(job["description"], matches, destaques)}</div>'
-    return f"""<tr><td><a class="dash-job-title" href="{escapar_html(job['url'])}" target="_blank"
+    return f"""<tr><td>{selecionar_ia(job)}<a class="dash-job-title" href="{escapar_html(job['url'])}" target="_blank"
         rel="noopener noreferrer">{escapar_html(job['title'])}</a>{new}
         <span class="dash-meta">{escapar_html(job['company'])}</span>
-        <details class="dash-job-details"><summary>Ver detalhes</summary>{details}</details></td>
+        <details class="dash-job-details"><summary>Ver detalhes</summary>{details}</details>
+        {acao_painel(job, context)}</td>
         <td><span class="dash-meta">{escapar_html(job['location'] or 'Local não informado')}</span>
         <span class="dash-meta">{escapar_html(job['published'][:10] if job['published'] else '')}</span></td>
         <td><strong class="score">{note}</strong><span class="dash-meta">{escapar_html(reason)}</span></td></tr>"""
@@ -401,6 +625,10 @@ def montar_grafico_publicacoes(adherent, applied):
     if not dates:
         return "<p>Sem vagas com data de publicação nesta seleção.</p>"
     start, end = min(dates), max(dates)
+    if start == end:
+        return (f"<p>Publicação em {start:%d/%m/%Y}</p>"
+                f"<p>Total de aderentes <strong>{series[0][start]}</strong></p>"
+                f"<p>Candidaturas na seleção <strong>{series[1][start]}</strong></p>")
     span = (end - start).days + 1
     interval = max(1, (span + 27) // 28)
     size = (span + interval - 1) // interval
@@ -440,7 +668,7 @@ def montar_grafico_publicacoes(adherent, applied):
         table_rows.append(f"<tr><td>{period}</td><td>{fit}</td><td>{applications}</td></tr>")
     return f"""
         <p>Por data de publicação, com as candidaturas marcadas até hoje.</p>
-        <div class="chart-legend"><span>Vagas aderentes</span><span>Candidaturas</span></div>
+        <div class="chart-legend"><span>Total de aderentes</span><span>Candidaturas na seleção</span></div>
         <svg class="publication-chart" viewBox="0 0 464 176" aria-hidden="true">
             <g class="chart-grid">{grid}</g>{''.join(labels)}{''.join(plots)}
         </svg>
@@ -474,7 +702,10 @@ def montar_painel(rows, band, filters, history):
     facets = {key: filters[key] for key, _ in DASHBOARD_FILTERS if key in filters}
     latest = history[0][2] if history else {}
     new_ids = set(latest.get("added_job_ids", []))
-    applied_count = sum(bool(row[0]["applied"]) for row in rows)
+    context = {"view": "dashboard", "faixa": band} | facets | mode
+    undo = next((r[0] for r in rows if r[0]["applied"] and str(r[0]["id"]) == filters.get("desfazer")), None)
+    feedback = (f'<div class="dash-feedback">{escapar_html(undo["title"])} · {escapar_html(undo["company"])}'
+                f'{acao_painel(undo, context)}</div>' if undo else "")
     applied = filtrar_vagas_do_painel(
         [row for row in rows if row[0]["applied"] and (not band or faixa_de_nota(row[1]) == band)], facets)
     rows = [row for row in rows if not row[0]["applied"]]
@@ -485,28 +716,30 @@ def montar_painel(rows, band, filters, history):
     incomplete = sum(bool(source["error"]) for source in latest.get("sources", []))
     new_count = len(new) if "added_job_ids" in latest else sum(
         source["counts"]["added"] for source in latest.get("sources", []))
+    marked = [r for r in applied if r[0]["profile_fit"] == 1 or (r[0]["profile_fit"] is None and not r[-1])]
+    all_adherent = adherent + marked
     cards = []
     for key, count, label, target in (
         ("novas", new_count, "Novas na última busca", url_do_painel(band, facets | {"lista": "novas"})),
-        ("aderentes", len(adherent), "Vagas aderentes", url_do_painel(band, facets)),
-        ("candidaturas", applied_count, "Candidaturas marcadas", "/?view=candidaturas"),
+        ("aderentes", len(all_adherent), "Total de aderentes", url_do_painel(band, facets)),
+        ("candidaturas", len(applied), "Candidaturas na seleção", "#candidaturas"),
         ("historico", incomplete, "Consultas incompletas", "/?view=historico#busca-recente"),
     ):
         active = ' aria-current="true"' if key == selected else ""
+        detail = (f"<small>{len(adherent)} sem candidatura · {len(marked)} com candidatura</small>"
+                  if key == "aderentes" else "")
         cards.append(f'<a class="dash-stat" href="{escapar_html(target)}"{active}>'
-                     f'<strong>{count}</strong><span>{label}</span></a>')
+                     f'<strong>{count}</strong><span>{label}</span>{detail}</a>')
     candidates = {
         "aderentes": adherent_rows,
         "novas": [row for row in rows if row[0]["id"] in new_ids],
     }[selected]
     filtered = {"aderentes": adherent, "novas": new}[selected]
-    all_adherent = adherent + [row for row in applied if row[0]["profile_fit"] == 1 or (
-        row[0]["profile_fit"] is None and not row[-1])]
     trend = montar_grafico_publicacoes(all_adherent, applied)
     skills = montar_grafico_competencias(filtered, band, mode, facets)
     ordered = sorted(filtered, key=lambda row: (row[0]["id"] in new_ids, row[0]["published"] or "",
                                                 row[0]["id"]), reverse=True)
-    items = "".join(montar_vaga_do_painel(row, new_ids) for row in ordered)
+    items = "".join(montar_vaga_do_painel(row, new_ids, context) for row in ordered)
     chips = [f'<a href="{escapar_html(url_do_painel(band, mode | {name: value for name, value in facets.items() if name != key}))}"'
              f' aria-label="Remover filtro {escapar_html(facets[key])}">{escapar_html(facets[key])} <span aria-hidden="true">×</span></a>'
              for key, _ in DASHBOARD_FILTERS if key in facets]
@@ -519,24 +752,73 @@ def montar_painel(rows, band, filters, history):
     bands = "".join(f'<a href="{escapar_html(url_do_painel(value, facets | mode))}"'
                     f'{" aria-current=true" if band == value else ""}>{label}</a>' for value, label in SCORE_BANDS)
     panels = opcoes_de_filtro_do_painel(candidates, band, mode, facets)
-    empty = ("A identificação das vagas novas começa na próxima busca."
-             if selected == "novas" and latest and "added_job_ids" not in latest else "Nenhuma vaga nesta seleção.")
+    if chips:
+        empty = "Nenhuma vaga disponível com esses filtros. Use “Limpar filtros” para ampliar a seleção."
+    elif not history and not rows and not applied:
+        empty = "Escolha o período e use “Buscar vagas” para começar."
+    elif selected == "novas":
+        empty = ("A identificação das vagas novas começa na próxima busca." if latest and "added_job_ids" not in latest
+                 else 'Nenhuma vaga nova disponível. <a href="/?view=dashboard">Ver aderentes</a>')
+    elif marked:
+        empty = 'Todas as aderentes já têm candidatura. <a href="#candidaturas">Ver candidaturas</a>'
+    else:
+        empty = 'Nenhuma vaga aderente disponível. <a href="/?view=todas">Consultar todas as vagas</a>'
     table = (f'<table class="dash-table"><thead><tr><th scope="col">Vaga e empresa</th>'
              f'<th scope="col">Local e publicação</th><th scope="col">Nota e aderência</th></tr></thead>'
              f'<tbody>{items}</tbody></table>' if items else f'<p class="dash-empty">{empty}</p>')
     last_search = (f'<p>Última busca em {converter_data_para_utc(history[0][0]).astimezone():%d/%m às %H:%M} · '
                    f'{escapar_html(latest.get("mode", "Busca atual"))}</p>' if history else "")
-    return f"""<section class="dash-heading"><h2>Visão geral</h2>{last_search}</section>
+    count = "1 vaga" if len(ordered) == 1 else f"{len(ordered)} vagas"
+    applications = "".join(f'<li>{escapar_html(job["title"])} · {escapar_html(job["company"])}</li>'
+                           for job, *_ in applied)
+    heading = "Aderentes sem candidatura" if selected == "aderentes" else "Novas sem candidatura"
+    return f"""<div class="dash-heading"><h1>Minhas oportunidades</h1>{last_search}
+        <a href="#resultados">Ver {count if ordered else "resultados"} ↓</a></div>{feedback}
         <div class="dash-stats">{"".join(cards)}</div>
+        <details class="dash-analysis"><summary>Publicações e competências</summary>
         <div class="dash-charts">
           <section class="panel trend-panel"><h2>Vagas aderentes e candidaturas</h2>{trend}</section>
           <section class="panel competency-chart"><h2>Competências aderentes</h2>{skills}</section>
         </div>
-        <div class="dash-layout"><section class="panel dash-results">
-        <div class="dash-results-head"><h2>{lists[selected]}</h2><span>{len(ordered)} vagas</span></div>
-        {selections}{table}</section><aside class="panel dash-filters" aria-label="Filtros do dashboard">
-        <h2>Filtros</h2><details class="dash-facet"{" open" if band else ""}><summary>Faixa de nota</summary>
-        <div class="dash-bands">{bands}</div></details>{panels}</aside></div>"""
+        </details>
+        <div class="dash-layout"><aside class="panel dash-filters" aria-label="Filtros do painel">
+        <details id="filtros-painel" open><summary>Filtros{" · " + str(len(chips)) if chips else ""}</summary>
+        <details class="dash-facet"{" open" if band else ""}><summary>Faixa de nota</summary>
+        <div class="dash-bands">{bands}</div></details>{panels}</details></aside>
+        <section id="resultados" tabindex="-1" class="panel dash-results">
+        <div class="dash-results-head"><h2>{heading}</h2><span>{count}</span></div>
+        {selections}{barra_ia() if items else ""}{table}</section></div>
+        <section id="candidaturas" tabindex="-1" class="panel"><h2>Candidaturas na seleção</h2>
+        {f"<ul>{applications}</ul>" if applied else "<p>Nenhuma candidatura nesta seleção.</p>"}
+        <a href="/?view=candidaturas">Gerenciar todas as candidaturas</a></section>"""
+
+
+def montar_recuperadas(history):
+    rotulos = {"anuncio": "Possível vaga", "geral": "Página geral", "encerrada": "Possivelmente encerrada",
+               "incerto": "Evidência insuficiente"}
+    vistas = {}
+    for data, _, relatorio in history:
+        for item in relatorio.get("sugestoes", []):
+            vistas.setdefault(item["url"], (data, item))
+    linhas = []
+    for data, item in sorted(vistas.values(), key=lambda par: par[1].get("triagem") != "anuncio"):
+        url = escapar_html(item["url"])
+        cargo, empresa, trecho = (escapar_html(item[k]) for k in ("cargo", "empresa", "trecho"))
+        origem = "Brave" if item["origem"] == "brave-web" else "Página cadastrada"
+        rotulo = rotulos.get(item.get("triagem"), "Sem triagem")
+        campos = f"""<input type="hidden" name="view" value="todas">
+            <input type="hidden" name="url" value="{url}">
+            <label>Cargo<input name="title" required value="{cargo}"></label>
+            <label>Empresa<input name="company" required value="{empresa}"></label>
+            <label>Localização<input name="location"></label>
+            <label>Descrição confirmada no anúncio<textarea name="description" required rows="6">{trecho}</textarea></label>
+            <label><input type="checkbox" required> Conferi a vaga e a descrição na fonte.</label>
+            <button type="submit">Adicionar em Todas</button>"""
+        linhas.append(f"""<article class="panel"><h2><a href="{url}" target="_blank" rel="noopener noreferrer">{cargo}</a></h2>
+            <p>{empresa} · {origem} · Coleta em <time>{escapar_html("/".join(reversed(data[:10].split("-"))))}</time> · {rotulo}</p>
+            <p>{trecho or "Abra a fonte para consultar a descrição."}</p>
+            <details><summary>Conferir e adicionar</summary>{montar_formulario("adicionar", campos, "ia-form-revisao")}</details></article>""")
+    return "".join(linhas)
 
 
 def montar_historico(history, period=None):
@@ -580,6 +862,10 @@ def montar_historico(history, period=None):
             f"<details><summary>Para conferir · sem data verificável</summary><ul>{''.join(links)}</ul></details>"
             if links else ""
         )
+        if report.get("sugestoes"):
+            conferencia += (f'<p>{escapar_html(report.get("triagem", ""))}</p>'
+                            '<details><summary>Revisar sugestões públicas</summary>'
+                            + montar_recuperadas([(started, hours, report)]) + '</details>')
         decisoes = report.get("decisions", [])
         painel = ""
         if decisoes:
@@ -631,7 +917,7 @@ def montar_cadastro_empresa(cfg):
     return f"""
         <section class="panel">
             <h2>Sites de carreira</h2>
-            <p>Cadastre aqui qualquer página de vagas. <strong>Buscar vagas</strong> consulta os sites com busca automática. Para os demais, marque <strong>Usar Brave nesta busca</strong> se tiver uma chave. Os links encontrados aparecem em <strong>Para conferir</strong> no histórico e podem incluir páginas gerais ou vagas encerradas.</p>
+            <p>Cadastre aqui qualquer página de vagas. <strong>Buscar vagas</strong> consulta os sites com busca automática. Para os demais, escolha <strong>Recuperar links públicos</strong> ou use a Brave. Com a NVIDIA ativa, a opção de triagem envia títulos e trechos públicos, sem currículo. Os links encontrados aparecem em <strong>Para conferir</strong> no histórico e podem incluir páginas gerais ou vagas encerradas.</p>
             {cadastro}
             <p>Para atualizar um link, salve com o mesmo nome da empresa.</p>
             <details><summary>Ver sites e tipos de busca</summary><ul class="career-sites">{"".join(sites)}</ul></details>
@@ -853,12 +1139,12 @@ def cabecalho_lista(view, jobs, quantidade):
     titulos = {"aderentes": "Vagas aderentes", "todas": "Todas as vagas", "pcd": "Afirmativas PcD",
                "candidaturas": "Candidaturas", "revisar": "Baixa aderência ou pendente",
                "historico-vagas": "Histórico de vagas", "empresas": "Minhas empresas",
-               "dashboard": "Dashboard"}
+               "dashboard": "Dashboard", "aderentes-ia": "Aderentes – Análise IA"}
     if view not in titulos:
         return ""
     titulo = f'<div class="kicker">Minhas oportunidades</div><h1>{titulos[view]}</h1>'
     if view == "dashboard":
-        return titulo
+        return ""
     metricas = (("Vagas no banco", len(jobs)), ("Nesta lista", quantidade),
                 ("Candidaturas", sum(bool(job["applied"]) for job in jobs)))
     resumo = "".join(f'<div class="orbit-stat">{nome}<strong>{valor}</strong></div>'
@@ -870,10 +1156,11 @@ def montar_menu(view):
     """Agrupa as páginas e expande o grupo da página atual."""
     grupos = (
         ("Vagas", (("todas", "Todas"), ("aderentes", "Aderentes"),
+                   ("aderentes-ia", "Aderentes – Análise IA"),
                    ("revisar", "Baixa aderência ou pendente"), ("pcd", "Afirmativas PcD"),
                    ("candidaturas", "Candidaturas"))),
         ("Configuração", (("perfil", "Perfil e currículo"), ("empresas", "Minhas empresas"),
-                          ("parametros", "Parâmetros de busca"))),
+                          ("parametros", "Parâmetros de busca"), ("nvidia", "Inteligência artificial"))),
         ("Históricos", (("historico", "Histórico de buscas"), ("historico-vagas", "Histórico de vagas"))),
     )
 
@@ -881,9 +1168,11 @@ def montar_menu(view):
         "dashboard": "M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z",
         "todas": "M4 5h16v14H4z M8 10h8 M8 14h5",
         "aderentes": "M3 6h18v14H3z M9 6V3h6v3 M3 11q9 5 18 0 M12 12v3",
+        "aderentes-ia": "M12 3l3 6 7 1-5 5 1 7-6-3-6 3 1-7-5-5 7-1z",
         "candidaturas": "M4 5h16v14H4z M8 12l3 3 5-6",
         "perfil": "M8 8a4 4 0 1 0 8 0a4 4 0 1 0-8 0 M4 21a8 7 0 0 1 16 0",
         "empresas": "M4 4h11v16H4z M15 9h5v11h-5 M8 8h3 M8 12h3",
+        "nvidia": "M5 5h14v14H5z M9 2v3 M15 2v3 M9 19v3 M15 19v3 M2 9h3 M2 15h3 M19 9h3 M19 15h3 M9 9h6v6H9z",
         "parametros": "M3 7h18 M3 17h18 M8 4v6 M16 14v6",
         "historico": "M4 5v5h5 M4 10a9 9 0 1 1 1 7 M12 7v6l3 2",
         "historico-vagas": "M3 4h18v4H3z M5 8v12h14V8 M10 12h4",
@@ -908,14 +1197,17 @@ def montar_menu(view):
     return "".join(partes)
 
 
-def montar_pagina(cfg, jobs, notice="", view="aderentes", hours=168, band="", dashboard_filters=None, history=(), history_period=None, perfil=None, analise_brave=None):
+def montar_pagina(cfg, jobs, notice="", view="aderentes", hours=168, band="", dashboard_filters=None, history=(), history_period=None, perfil=None, analise_brave=None, vaga_ia=None):
     """Aplica os filtros de apresentação e compõe o HTML da página."""
     favorite = listar_linhas_unicas(cfg["empresas"])
     cards = []
     dashboard_rows = []
     dashboard_filters = dashboard_filters or {}
     archived_view = view == "historico-vagas"
-    compact_cards = view in {"todas", "aderentes", "revisar", "candidaturas", "pcd"}
+    lista_ia = view == "aderentes-ia"
+    compact_cards = lista_ia or view in {"todas", "aderentes", "revisar", "candidaturas", "pcd"}
+    if lista_ia:
+        band = ""
     company_view = view in {"todas", "aderentes", "historico-vagas"}
     company_filter = dashboard_filters.get("empresa", "") if company_view else ""
     order = dashboard_filters.get("ordem", "") if company_view else ""
@@ -930,6 +1222,8 @@ def montar_pagina(cfg, jobs, notice="", view="aderentes", hours=168, band="", da
     else:
         jobs = sorted(jobs, key=lambda job: (job["company"] in preferred_companies,
                                              job["published"] or "", job["id"]), reverse=True)
+    if lista_ia:
+        jobs = sorted(jobs, key=lambda job: job["media_ia"] or 0, reverse=True)
     profile_jobs = jobs if view == "perfil" else []
     if view == "perfil":
         jobs = []
@@ -941,6 +1235,8 @@ def montar_pagina(cfg, jobs, notice="", view="aderentes", hours=168, band="", da
     prof = {normalizar_texto(term) for term in listar_linhas_unicas(cfg["competencias"])}
     partial_profile = {normalizar_texto(term) for term in listar_linhas_unicas(cfg["complementares"])} - prof
     for job in jobs:
+        if lista_ia and (job["media_ia"] is None or job["media_ia"] < LIMITE_IA):
+            continue
         manual_fit = job["profile_fit"]
         applied = bool(job["applied"])
         if view != "dashboard" and applied != (view == "candidaturas"):
@@ -987,7 +1283,7 @@ def montar_pagina(cfg, jobs, notice="", view="aderentes", hours=168, band="", da
         if missing:
             details += f'<p><strong>Lacunas sem evidência no perfil</strong> {escapar_html(", ".join(missing))}</p>'
         details += montar_relacoes_com_curriculo(pares)
-        details += link_analise_brave(job)
+        details += link_analise_brave(job, False)
         if job["description"].strip():
             descricao = montar_descricao_vaga(job["description"], matched, destaques)
             details += f'<h3>Descrição e requisitos da vaga</h3><div class="description">{descricao}</div>'
@@ -1051,7 +1347,17 @@ def montar_pagina(cfg, jobs, notice="", view="aderentes", hours=168, band="", da
                                 for skill in matched[:3])
             summary_class = "Aderente · Manual" if manual_fit == 1 else classification
             summary_style = "on" if adherent else "off"
-            cards.append(f'''<article class="compact-vacancy"><details class="vacancy-disclosure">
+            if lista_ia:
+                if job["ia_na_busca"]:
+                    title_link = '<strong class="ia-origem">*</strong> ' + title_link
+                    etiquetas = '<span class="ia-origem">* Vaga já analisada na busca</span>' + etiquetas
+                media = job["media_ia"]
+                rotulo = f"{media:g}".replace(".", ",")
+                indicador = f'<span class="score orbit-score" style="--pct:{media}%">{rotulo}%</span>'
+                summary_class = f'Média · Radar {job["nota_radar"]}% + IA {job["nota_ia"]}%'
+                summary_style = "on"
+                rating_reason = '<h3>Avaliação local atual</h3>' + rating_reason
+            cards.append(f'''<article class="compact-vacancy ia-row">{selecionar_ia(job)}<details class="vacancy-disclosure">
                 <summary class="vacancy-summary">
                     <span class="vacancy-arrow" aria-hidden="true"></span>
                     <span class="vacancy-summary-text"><span class="vacancy-title">{title_link}</span>
@@ -1062,14 +1368,18 @@ def montar_pagina(cfg, jobs, notice="", view="aderentes", hours=168, band="", da
                 <div class="vacancy-expanded">{rating_reason}{actions}</div>
             </details></article>''')
         else:
-            cards.append(f'''<article><div class="row vacancy-heading">
+            cards.append(f'''<article><div class="row vacancy-heading">{selecionar_ia(job)}
                 <div><h2>{title_link}</h2><p>{escapar_html(meta)}</p></div>
                 <div class="vacancy-rating"><span class="score">{score}</span>{rating_reason}</div>
                 </div>{actions}</article>''')
     empty_message = "Altere os filtros para ver outras vagas." if company_filter or band or interest else (
         "As vagas marcadas como não aderentes ao perfil aparecem aqui." if archived_view else
         "Busque nas fontes configuradas ou adicione uma vaga pelo link e pela descrição.")
+    if lista_ia:
+        empty_message = 'Marque uma ou mais vagas em <a href="/?view=todas">Todas as vagas</a> e escolha “Analisar com IA”.'
     body = "".join(cards) or f'<div class="empty"><h2>Nenhuma vaga nesta lista</h2><p>{empty_message}</p></div>'
+    if cards:
+        body = barra_ia() + body
     if view == "empresas":
         sites = "".join(
             f'<li><a href="{escapar_html(url)}" target="_blank" rel="noopener noreferrer">{escapar_html(company)}</a></li>'
@@ -1084,11 +1394,33 @@ def montar_pagina(cfg, jobs, notice="", view="aderentes", hours=168, band="", da
                   + (card_context if company_view else "") + montar_botao("Adicionar vaga"))
     options = "".join(f'<option value="{value}"{" selected" if hours == value else ""}>{name}</option>'
                       for value, name in SEARCH_PERIODS.items())
-    return_view = card_context if company_view or view in {"dashboard", "perfil"} else ""
-    opcao_brave = ('<label><input type="checkbox" name="brave" value="1"> Usar Brave nesta busca</label><small>Inclui uma consulta por portal sem coleta direta. Veja os links sugeridos em Para conferir no histórico.</small>'
+    return_view = card_context if company_view or view in {"dashboard", "perfil", "aderentes-ia"} else ""
+    opcao_brave = ('<label><input type="checkbox" name="brave" value="1" aria-describedby="brave-info"> Usar Brave nesta busca</label>'
+                   '<small id="brave-info">Se ativado, busca links públicos no índice da Brave.</small>'
                    if chave_busca_linkedin() else '<span>Brave desativada · sem chave</span>')
+    recuperacao = """<select name="recuperar" aria-label="Recuperação de portais">
+        <option value="">Sem recuperação extra</option>
+        <option value="publico">Recuperar links públicos</option>"""
+    dialogo = ""
+    ativa, modelo = nvidia.estado()
+    if ativa:
+        recuperacao += '<option value="avaliar">Analisar na busca com IA</option>'
+        dialogo = f"""<dialog id="revisao-busca" aria-labelledby="titulo-busca-ia"><fieldset disabled>
+            <h2 id="titulo-busca-ia">Analisar vagas recuperadas</h2>
+            <p>Revise o perfil antes de enviar à NVIDIA. A triagem considera até 24 links públicos.
+            Cada lote de até quatro anúncios recebe o perfil uma vez. A análise pode consumir sua cota.</p>
+            <input name="modelo_busca" type="hidden" value="{modelo}">
+            <label>Perfil compartilhado · até 8.000 caracteres
+            <textarea name="perfil_busca" required maxlength="8000" rows="7">{escapar_html(resumo_para_ia(cfg, perfil)[:8000])}</textarea></label>
+            <label><input type="checkbox" name="consentir_busca" autocomplete="off" value="sim" required>
+            Autorizo o envio deste perfil e dos trechos das vagas nesta busca.</label>
+            <div class="ia-actions"><button type="submit">Buscar e analisar</button>
+            <button type="button" class="outline">Cancelar</button></div>
+        </fieldset></dialog>"""
+        recuperacao += '<option value="ia">Recuperar + NVIDIA (sem CV)</option>'
+    recuperacao += "</select>"
     search = montar_formulario("buscar", return_view + f'<label for="periodo">Período da busca</label><select id="periodo" name="horas">{options}</select>'
-                  + opcao_brave + montar_botao("Buscar vagas")
+                  + opcao_brave + recuperacao + montar_botao("Buscar vagas") + dialogo
                   + '<span class="indicador-busca"><span class="relogio-busca" aria-hidden="true"></span>'
                     '<span role="status"></span></span>', "search")
     filters = "" if view == "dashboard" else '<div class="bands" aria-label="Faixas de aderência">' + "".join(
@@ -1123,6 +1455,10 @@ def montar_pagina(cfg, jobs, notice="", view="aderentes", hours=168, band="", da
         {company_panel}{manual_panel}
         </aside></div>"""
     status = f'<p role="status" class="notice">{escapar_html(notice)}</p>' if notice else ""
+    if lista_ia:
+        filters = (f'<p>Última média completa de {LIMITE_IA}% ou mais, da maior para a menor. '
+                   'Vagas com * foram avaliadas por trecho público. Confira a data e a disponibilidade na fonte.</p>')
+        content = f'<section aria-label="Vagas com análise de IA">{body}</section>'
     if view == "historico":
         content = montar_historico(history, history_period)
         filters = ""
@@ -1134,6 +1470,9 @@ def montar_pagina(cfg, jobs, notice="", view="aderentes", hours=168, band="", da
         filters = ""
     elif view == "sobre":
         content = montar_sobre()
+        filters = ""
+    elif view in {"analise-ia", "nvidia"}:
+        content = montar_ia(cfg, perfil, vaga_ia)
         filters = ""
     elif view == "analise-brave" and analise_brave is not None:
         vaga, fontes = analise_brave

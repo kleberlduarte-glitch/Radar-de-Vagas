@@ -106,7 +106,16 @@ def executar_acao(path, fields, upload=None):
         if hours not in SEARCH_PERIODS:
             raise ValueError("Escolha um período disponível.")
         perfil = ler_perfil()
+        modo = fields.get("recuperar", "")
+        autorizacao = None
+        if modo == "avaliar":
+            resumo = fields.get("perfil_busca", "").strip()
+            if fields.get("consentir_busca") != "sim" or not 0 < len(resumo) <= 8000:
+                raise ValueError("Revise o perfil e autorize a análise nesta busca.")
+            autorizacao = dict(acao="lote", autorizar="sim", perfil=resumo, modelo=fields.get("modelo_busca"))
+            modo = "ia"
         result = buscar_vagas(carregar_configuracao(), horas=hours, usar_brave=fields.get("brave") == "1",
+                              recuperar=modo, autorizacao=autorizacao,
                               perfil=perfil["atividades"] if perfil else None)
         marcar_busca_executada()
         return result

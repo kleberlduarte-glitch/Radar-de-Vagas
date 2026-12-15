@@ -5,6 +5,8 @@ from contextlib import closing
 from .config import DB
 from .identity import chaves_identificacao_vaga
 
+LIMITE_IA = 75
+
 
 def conectar_banco():
     """Abre uma conexão SQLite que retorna registros acessíveis pelo nome da coluna."""
@@ -40,6 +42,22 @@ def preparar_banco():
             db.execute("ALTER TABLE jobs ADD COLUMN applied_from_linkedin INTEGER NOT NULL DEFAULT 0")
         if "profile_fit" not in columns:
             db.execute("ALTER TABLE jobs ADD COLUMN profile_fit INTEGER CHECK (profile_fit IN (0, 1))")
+        if "ia_na_busca" not in columns:
+            db.execute("ALTER TABLE jobs ADD COLUMN ia_na_busca INTEGER NOT NULL DEFAULT 0")
+        for coluna in ("nota_radar", "nota_ia"):
+            if coluna not in columns:
+                db.execute(f"ALTER TABLE jobs ADD COLUMN {coluna} INTEGER CHECK ({coluna} BETWEEN 0 AND 100)")
+
+
+def salvar_notas_ia(job_id, radar, ia):
+    """Substitui o par anterior, sem guardar textos ou credenciais."""
+    with closing(conectar_banco()) as db, db:
+        cursor = db.execute("UPDATE jobs SET nota_radar=?, nota_ia=?, ia_na_busca=0 WHERE id=?", (radar, ia, job_id))
+        if not cursor.rowcount:
+            raise ValueError("A vaga não está mais disponível.")
+        return bool(db.execute(
+            "SELECT 1 FROM jobs WHERE id=? AND applied=0 AND profile_fit IS NOT 0 "
+            "AND (nota_radar + nota_ia) / 2.0 >= ?", (job_id, LIMITE_IA)).fetchone())
 
 
 def chaves_vagas_salvas(db):
@@ -68,7 +86,7 @@ def inserir_vaga(db, job, known_keys):
 def listar_vagas():
     """Lê as vagas salvas para exibição no painel."""
     with closing(conectar_banco()) as db:
-        return db.execute("SELECT * FROM jobs").fetchall()
+        return db.execute("SELECT *, (nota_radar + nota_ia) / 2.0 AS media_ia FROM jobs").fetchall()
 
 
 def salvar_relatorio_busca(db, started, hours, report):

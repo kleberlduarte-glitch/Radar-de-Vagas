@@ -21,3 +21,8 @@ venv/
 /Radar-de-Carreira*Portatil*.zip
 /.archify/
 /Previas-Visuais/
+
+# Ferramentas locais dos agentes
+/.agents/
+/.claude/
+/.impeccable/

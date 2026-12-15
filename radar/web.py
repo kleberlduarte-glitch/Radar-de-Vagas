@@ -1,4 +1,5 @@
 import json
+import sqlite3
 import subprocess
 import errno
 import hashlib
@@ -17,8 +18,11 @@ from .config import APP_NAME, PORT, SEARCH_PERIODS, TOKEN
 from .criteria import carregar_configuracao
 from .database import (
     buscar_vaga_por_id, consultar_historico, ler_contexto_brave, ler_perfil, listar_vagas, preparar_banco,
+    salvar_notas_ia,
 )
 from .profile import MAX_UPLOAD
+from . import nvidia
+from .matching import calcular_aderencia
 from .service import executar_acao
 from .simulation import simular
 from .views import SCRIPT_INDICADOR_BUSCA, escapar_html, montar_pagina
@@ -46,6 +50,45 @@ def ler_upload(content_type, body):
     return fields, upload
 
 
+def carregar_selecao(ids):
+    vagas = {key: buscar_vaga_por_id(int(key)) for key in nvidia.validar_ids(ids)}
+    if any(vaga is None for vaga in vagas.values()):
+        raise ValueError("Vaga não encontrada. Reabra a lista de vagas.")
+    return vagas
+
+
+def processar_ia(fields):
+    lote = fields.get("acao") == "lote"
+    if not lote and fields.get("acao") != "analisar":
+        return {"texto": nvidia.executar(fields)}
+    ids = fields.get("ids", "").split(",") if lote else [fields.get("id", "")]
+    vagas = carregar_selecao(ids)
+    cfg = carregar_configuracao()
+    notas = {k: calcular_aderencia(v["description"] or "", cfg)[0] for k, v in vagas.items()}
+    if lote:
+        textos = {k: fields.get("vaga_" + k, "").strip() for k in ids}
+        respostas = nvidia.executar(fields, textos)
+    resultados = []
+    for key, vaga in vagas.items():
+        nota = notas[key]
+        if lote:
+            ia, parecer = respostas[key]
+            media = (nota + ia) / 2 if nota is not None and ia is not None else None
+            item = dict(titulo=f'{vaga["title"]} · {vaga["company"]}', texto=parecer,
+                        radar=nota, ia=ia, media=media)
+        else:
+            item = nvidia.pontuar(nvidia.executar(fields), nota)
+        if item["media"] is not None:
+            try:
+                item["na_lista"] = salvar_notas_ia(vaga["id"], nota, item["ia"])
+            except (sqlite3.Error, ValueError):
+                item["aviso"] = "Não foi possível salvar as notas desta vaga."
+        else:
+            item["aviso"] = "Média pendente. A última avaliação completa foi preservada."
+        resultados.append(item)
+    return {"resultados": resultados} if lote else resultados[0]
+
+
 class Handler(BaseHTTPRequestHandler):
     def enviar_html(self, body, status=200):
         """Envia uma resposta HTML com os cabeçalhos do servidor local."""
@@ -58,6 +101,7 @@ class Handler(BaseHTTPRequestHandler):
             f"default-src 'none'; script-src 'sha256-{HASH_SCRIPT_BUSCA}'; "
             "style-src 'unsafe-inline'; connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
         )
+        self.send_header("Cache-Control", "no-store")
         self.send_header("Referrer-Policy", "same-origin")
         self.end_headers()
         self.wfile.write(data)
@@ -78,13 +122,25 @@ class Handler(BaseHTTPRequestHandler):
             return
         query = parse_qs(target.query)
         dashboard_filters = {key: query[key][0] for key in ("empresa", "competencia", "lacuna", "lista", "ordem", "interesse") if key in query}
+        if "desfazer" in query:
+            dashboard_filters["desfazer"] = query["desfazer"][0]
         view = query.get("view", ["aderentes"])[0]
+        if view == "recuperadas":
+            view = "aderentes-ia"
         if view == "cadastro-empresas":
             view = "parametros"
         if view == "dashboard" and dashboard_filters.get("lista") == "candidaturas":
             view = "candidaturas"
         analise_brave = None
-        if view == "analise-brave":
+        vaga_ia = None
+        if view == "analise-ia":
+            try:
+                selecionadas = carregar_selecao(query.get("id", []))
+            except ValueError as erro:
+                self.enviar_html(str(erro), 400)
+                return
+            vaga_ia = list(selecionadas.values())
+        elif view == "analise-brave":
             try:
                 job_id = int(query.get("id", [""])[0])
                 vaga = buscar_vaga_por_id(job_id)
@@ -94,7 +150,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.enviar_html("Vaga não encontrada.", 404)
                 return
             analise_brave = vaga, ler_contexto_brave(job_id)
-        jobs = [] if view in {"historico", "parametros", "sobre", "analise-brave"} else listar_vagas()
+        jobs = [] if view in {"historico", "parametros", "sobre", "analise-brave", "analise-ia", "nvidia"} else listar_vagas()
         history = ()
         history_period = None
         if view == "historico":
@@ -120,7 +176,7 @@ class Handler(BaseHTTPRequestHandler):
             period = next((hours for hours in SEARCH_PERIODS if str(hours) == query.get("horas", [""])[0]), suggested)
             self.enviar_html(montar_pagina(cfg, jobs, query.get("notice", [""])[0], view,
                              period, query.get("faixa", [""])[0], dashboard_filters, history, history_period,
-                             perfil, analise_brave))
+                             perfil, analise_brave, vaga_ia))
         except ValueError as error:
             self.enviar_html(escapar_html(error), 400)
 
@@ -152,9 +208,12 @@ class Handler(BaseHTTPRequestHandler):
         if not secrets.compare_digest(fields.get("token", "").encode("utf-8"), TOKEN.encode()):
             self.enviar_html("Sessão inválida. Atualize a página.", 403)
             return
-        if self.path == "/simular":
+        if self.path in {"/simular", "/nvidia"}:
             try:
-                resposta = simular(fields, carregar_configuracao(), ler_perfil())
+                if self.path == "/nvidia":
+                    resposta = processar_ia(fields)
+                else:
+                    resposta = simular(fields, carregar_configuracao(), ler_perfil())
             except (OSError, subprocess.TimeoutExpired, KeyError, TypeError, OverflowError, json.JSONDecodeError):
                 resposta = {"erro": "O portal não respondeu com os dados esperados. Tente o preenchimento manual."}
             except ValueError as erro:
@@ -168,11 +227,20 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(data)
             return
         try:
+            updated = False
             notice = executar_acao(self.path, fields, upload)
+            updated = True
         except (ValueError, KeyError, OverflowError) as error:
             notice = str(error)
         self.send_response(303)
         query = {"notice": notice, "view": fields.get("view", "aderentes")}
+        if query["view"] == "dashboard" and self.path == "/candidatura":
+            query.update({key: fields[key] for key in ("empresa", "competencia", "lacuna", "lista", "faixa")
+                          if fields.get(key)})
+            if updated and fields["applied"] == "1":
+                query.update(desfazer=fields["id"], notice="Candidatura marcada.")
+            elif updated:
+                query["notice"] = "Marcação desfeita."
         if self.path == "/analisar-brave":
             query.update(view="analise-brave", id=fields.get("id", ""))
         if query["view"] == "perfil" and fields.get("horas"):

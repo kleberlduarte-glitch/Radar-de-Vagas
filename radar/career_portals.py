@@ -181,7 +181,7 @@ def buscar_links_portal(empresa, portal, chave):
                 or url in vistos):
             continue
         vistos.add(url)
-        yield url, "", titulo, empresa, "", None, ""
+        yield url, "", titulo, empresa, "", None, extrair_texto_html(resultado.get("description") or "")[:1500]
 
 
 def coletar_bradesco():

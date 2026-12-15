@@ -1,4 +1,5 @@
 import unittest
+import json
 from urllib.error import HTTPError
 from radar import workday, contexto
 from datetime import datetime
@@ -6,12 +7,33 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
-from radar import criteria, database, discovery, service, views
+from radar import nvidia, criteria, database, discovery, service, views
 from radar.matching import aceita_senioridade
 from radar.simulation import simular
 
 
 class TestRadar(unittest.TestCase):
+    def test_painel_conta_aderentes_com_e_sem_candidatura(self):
+        def row(key, company, applied):
+            job = dict(id=key, company=company, applied=applied, profile_fit=None,
+                       published="2026-12-13", title="BI", location="", description="",
+                       url="https://example.org")
+            return job, 88, ["SQL"], [], [], [], set(), []
+
+        rows = [row(1, "Demo", False), row(2, "Demo", True), row(3, "Outra", True)]
+        page = views.montar_painel(rows, "", {"empresa": "Demo", "desfazer": "2"}, [])
+        self.assertIn("<strong>2</strong><span>Total de aderentes", page)
+        self.assertIn("1 sem candidatura · 1 com candidatura", page)
+        self.assertIn("<strong>1</strong><span>Candidaturas na seleção", page)
+        self.assertIn("Já me candidatei", page)
+        self.assertIn("Desfazer", page)
+        self.assertNotIn("publication-chart", page)
+        self.assertLess(page.index('id="filtros-painel"'), page.index('id="resultados"'))
+
+    def test_painel_sem_vagas(self):
+        self.assertIn("Buscar vagas", views.montar_painel([], "", {}, []))
+        self.assertIn("Limpar filtros", views.montar_painel([], "", {"empresa": "Demo"}, []))
+
     def setUp(self):
         tmp = TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -21,6 +43,70 @@ class TestRadar(unittest.TestCase):
             self.addCleanup(db.stop)
         database.preparar_banco()
         self.cfg = criteria.carregar_configuracao()
+
+    def test_lista_ia(self):
+        from contextlib import closing
+        with closing(database.conectar_banco()) as db, db:
+            db.executemany("INSERT INTO jobs (title,url,company,location,description) VALUES (?,?,'Demo','','SQL')",
+                           [(f"Cargo {i}", f"https://example.org/{i}") for i in range(1, 5)])
+
+        def pagina():
+            return views.montar_pagina(self.cfg, database.listar_vagas(), view="aderentes-ia")
+
+        self.assertTrue(database.salvar_notas_ia(1, 70, 80))
+        self.assertTrue(database.salvar_notas_ia(2, 100, 75))
+        self.assertFalse(database.salvar_notas_ia(3, 75, 74))
+        database.preparar_banco()
+        html = pagina()
+        self.assertLess(html.index("Cargo 2"), html.index("Cargo 1"))
+        self.assertIn("87,5%", html)
+        self.assertNotIn("Cargo 3", html)
+        self.assertNotIn("Cargo 4", html)
+        database.definir_candidatura(1, True)
+        self.assertNotIn("Cargo 1", pagina())
+        database.definir_candidatura(1, False)
+        self.assertIn("Cargo 1", pagina())
+        database.definir_aderencia_manual(1, 0)
+        self.assertFalse(database.salvar_notas_ia(2, 80, 60))
+        self.assertIn("Nenhuma vaga nesta lista", pagina())
+
+    @patch.object(nvidia, "_sessao", ("fake", nvidia.MODEL))
+    @patch.object(nvidia, "consultar")
+    def test_lote_ia(self, consultar):
+        from contextlib import closing
+        from radar.web import processar_ia, carregar_selecao
+        ids = ["1", "2", "3", "4"]
+        with closing(database.conectar_banco()) as db, db:
+            db.executemany("INSERT INTO jobs (title,url,company,location,description) VALUES (?,?,'Demo','','SQL')",
+                           [(f"Vaga {i}", f"https://example.org/{i}") for i in ids])
+        vagas = list(carregar_selecao(ids).values())
+        previa = views.montar_ia(self.cfg, None, vagas)
+        self.assertEqual(previa.count('name="perfil"'), 1)
+        self.assertEqual(previa.count('name="vaga_'), 4)
+        dados = dict(acao="lote", ids=",".join(ids), perfil="CV compartilhado", modelo=nvidia.MODEL)
+        dados.update({"vaga_" + i: "Descrição " + i for i in ids})
+        with self.assertRaises(ValueError):
+            processar_ia(dados)
+        consultar.assert_not_called()
+        dados["autorizar"] = "sim"
+        itens = [dict(id=i, nota=int(i)*20, parecer="Parecer " + i) for i in reversed(ids)]
+        consultar.return_value = json.dumps({"resultados": itens})
+        resposta = processar_ia(dados)["resultados"]
+        consultar.assert_called_once()
+        mensagem = consultar.call_args.args[2][1]["content"]
+        self.assertEqual(mensagem.count("CV compartilhado"), 1)
+        self.assertEqual(len(json.loads(mensagem)["vagas"]), 4)
+        self.assertEqual([item["ia"] for item in resposta], [20, 40, 60, 80])
+        self.assertEqual(database.buscar_vaga_por_id(4)["nota_ia"], 80)
+        for invalido in (itens[:-1], itens + itens[:1], [dict(itens[0], nota=102)] + itens[1:]):
+            consultar.return_value = json.dumps({"resultados": invalido})
+            with self.assertRaises(ValueError):
+                processar_ia(dados)
+        self.assertEqual(database.buscar_vaga_por_id(4)["nota_ia"], 80)
+        for selecao in ("1,1", "1,2,3,4,5", "1,99"):
+            with self.assertRaises(ValueError):
+                processar_ia(dados | {"ids": selecao})
+        self.assertEqual(consultar.call_count, 4)
 
     def test_portais_cadastrados(self):
         fontes = criteria.fontes_automaticas(self.cfg | {"fontes": "Nubank | greenhouse | nubank"})
@@ -43,6 +129,71 @@ class TestRadar(unittest.TestCase):
             relatorio = next(arg for arg in salvar.call_args.args if isinstance(arg, dict))
             self.assertEqual(relatorio["review_links"], [("Teste", "Analista", valido["url"])])
             self.assertEqual(relatorio["added_job_ids"], [])
+
+    def test_pagina_publica(self):
+        from radar.recovery import Pagina
+        pagina = Pagina("https://exemplo.org/carreiras")
+        pagina.feed("""<a href="/vagas/123">Analista</a><a href="https://outro.org/jobs/4">Outra</a>
+            <script type="application/ld+json">{"@graph":[{"@type":"JobPosting","url":"/vagas/123",
+            "title":"Analista III","description":"<p>SQL</p>"}]}</script>""")
+        self.assertEqual(list(pagina.links), ["https://exemplo.org/vagas/123"])
+        self.assertIn("SQL", pagina.links["https://exemplo.org/vagas/123"][1])
+
+    @patch.object(discovery, "fontes_automaticas", return_value=[])
+    @patch.object(discovery, "coletar_pagina")
+    @patch.object(nvidia, "_sessao", ("fake", nvidia.MODEL))
+    @patch.object(nvidia, "consultar", return_value='{"0":"anuncio"}')
+    def test_recuperacao_portal_novo_sem_brave(self, api, pagina, _):
+        cfg = self.cfg | {"sites_carreira": "Nova | https://example.org/carreiras", "gupy": "", "fontes": ""}
+        pagina.return_value = [("https://example.org/jobs/1", "", "Analista III", "Nova", "", None, "SQL")]
+        discovery.buscar_vagas(cfg, recuperar="ia", perfil={"privado": "curriculo-secreto"})
+        pagina.assert_called_once_with("Nova", "https://example.org/carreiras")
+        api.assert_called_once()
+        self.assertNotIn("curriculo-secreto", str(api.call_args))
+        hist = database.consultar_historico()
+        self.assertIn("Possível vaga", views.montar_recuperadas(hist))
+        self.assertEqual(database.listar_vagas(), [])
+
+    @patch.object(discovery, "listar_sites_de_carreira", return_value=[("Nova", "https://example.org/jobs", True)])
+    @patch.object(discovery, "fontes_automaticas", return_value=[("Nova", "lever", "nova")])
+    @patch.object(discovery, "coletar_fonte_oficial", side_effect=HTTPError("", 429, "", {}, None))
+    @patch.object(discovery, "coletar_pagina")
+    @patch.object(discovery, "chave_busca_linkedin", return_value="teste")
+    @patch.object(discovery, "buscar_links_portal", return_value=[])
+    def test_recuperacao_429(self, brave, chave, pagina, *_):
+        cfg = self.cfg | {"gupy": ""}
+        discovery.buscar_vagas(cfg, recuperar="publico")
+        brave.assert_not_called()
+        discovery.buscar_vagas(cfg, recuperar="publico", usar_brave=True)
+        brave.assert_called_once_with("Nova", "https://example.org/jobs", "teste")
+        pagina.assert_not_called()
+
+    @patch.object(discovery, "fontes_automaticas", return_value=[])
+    @patch.object(discovery, "coletar_pagina")
+    @patch.object(nvidia, "_sessao", ("fake", nvidia.MODEL))
+    @patch.object(nvidia, "consultar")
+    def test_analise_na_busca(self, api, pagina, _):
+        cfg = self.cfg | {"sites_carreira": "Nova | https://example.org/jobs", "gupy": "", "fontes": "",
+                          "competencias": "SQL"}
+        pagina.return_value = [(f"https://example.org/jobs/{i}", "", f"Analista III {i}", "Nova", "", None, "SQL")
+                               for i in range(3)]
+        api.side_effect = ['{"0":"anuncio","1":"anuncio","2":"geral"}',
+                           json.dumps({"resultados": [dict(id=2, nota=49, parecer="B"),
+                                                      dict(id=1, nota=50, parecer="A")]})]
+        auth = dict(acao="lote", perfil="privado-teste", autorizar="sim", modelo=nvidia.MODEL)
+        discovery.buscar_vagas(cfg, recuperar="ia", autorizacao=auth)
+        vagas = database.listar_vagas()
+        self.assertEqual(len(vagas), 1)
+        self.assertEqual(vagas[0]["media_ia"], 75)
+        self.assertEqual(vagas[0]["ia_na_busca"], 1)
+        html = views.montar_pagina(cfg, vagas, view="aderentes-ia")
+        self.assertIn("* Vaga já analisada na busca", html)
+        self.assertNotIn("view=recuperadas", html)
+        self.assertNotIn("privado-teste", str(database.consultar_historico()))
+        self.assertIn("Revisar sugestões públicas", views.montar_historico(database.consultar_historico()))
+        self.assertEqual(api.call_count, 2)
+        with self.assertRaises(ValueError):
+            service.executar_acao("/buscar", {"recuperar": "avaliar"})
 
     def test_parametros(self):
         for nivel in ("Sênior", "Senior", "Sr.", "III", "Nivel 3", "Especialista", "Specialist"):
@@ -195,3 +346,43 @@ class TestWorkday(unittest.TestCase):
         with self.assertRaises(HTTPError):
             self.coletar()
         ler.assert_called_once()
+
+
+class TestNvidia(unittest.TestCase):
+    def setUp(self):
+        sessao = patch.object(nvidia, "_sessao", ("segredo-teste", nvidia.MODEL))
+        sessao.start()
+        self.addCleanup(sessao.stop)
+
+    @patch.object(nvidia, "consultar", return_value="Parecer")
+    def test_autorizacao_e_dados_revisados(self, consultar):
+        import json
+        dados = dict(acao="analisar", modelo=nvidia.MODEL, vaga="BI", perfil="SQL", token="local")
+        with self.assertRaises(ValueError):
+            nvidia.executar(dados)
+        consultar.assert_not_called()
+        self.assertEqual(nvidia.executar(dados | {"autorizar": "sim"}), "Parecer")
+        mensagens = consultar.call_args.args[2]
+        self.assertEqual(json.loads(mensagens[1]["content"]), {"vaga": "BI", "perfil": "SQL"})
+
+    @patch.object(nvidia, "consultar", side_effect=HTTPError("", 403, "", {}, None))
+    def test_falha_preserva_chave(self, consultar):
+        with self.assertRaisesRegex(ValueError, "403"):
+            nvidia.executar(dict(acao="testar", modelo=nvidia.MODEL, chave="nova"))
+        self.assertEqual(nvidia._sessao[0], "segredo-teste")
+        nvidia.executar({"acao": "remover"})
+        self.assertFalse(nvidia.estado()[0])
+
+    def test_previa_escapa_html_e_nao_expoe_chave(self):
+        vaga = dict(id=1, title="BI", company="Demo", description="</textarea><script>")
+        html = views.montar_ia({"competencias": "SQL"}, None, vaga)
+        self.assertNotIn("segredo-teste", html)
+        self.assertIn("&lt;/textarea&gt;", html)
+        self.assertIn('name="autorizar"', html)
+
+    def test_media_ia(self):
+        self.assertEqual(nvidia.pontuar("NOTA: 81\nParecer", 90)["media"], 85.5)
+        self.assertEqual(nvidia.pontuar("NOTA: 0\nParecer", 100)["media"], 50)
+        self.assertIsNone(nvidia.pontuar("NOTA: 100\nParecer", None)["media"])
+        for texto in ("NOTA: 101\nParecer", "NOTA: 80", "Experiência de 20 anos"):
+            self.assertIsNone(nvidia.pontuar(texto, 80)["media"])

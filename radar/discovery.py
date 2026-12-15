@@ -16,11 +16,14 @@ from .career_portals import (
 from .criteria import fontes_automaticas, listar_sites_de_carreira
 from .config import chave_busca_linkedin
 from .database import conectar_banco, buscar_vaga_por_id, inserir_vaga, salvar_relatorio_busca, chaves_vagas_salvas
-from .identity import converter_data_para_utc
+from .identity import converter_data_para_utc, chaves_identificacao_vaga
 from .linkedin import vincular_vaga_linkedin
 from .matching import aceita_senioridade, listar_pendencias_aderencia, calcular_aderencia
 from .profile import comparar_perfil
 from .providers import coletar_fonte_oficial, coletar_gupy
+from .recovery import coletar_pagina
+from . import nvidia
+from .database import LIMITE_IA
 from .text import contem_termo, listar_linhas_unicas, normalizar_texto
 from .workday import ListagemParcial, coletar_workday, coletar_workday_pela_brave
 
@@ -91,7 +94,34 @@ def diagnosticar(erro):
     return f"Resposta inesperada do portal ({type(erro).__name__})"
 
 
-def buscar_vagas(criterios, agora=None, horas=24, perfil=None, *, usar_brave=False):
+def avaliar_sugestoes(sugestoes, criterios, autorizacao):
+    """Compara anúncios novos com o perfil revisado, sem manter a transação aberta."""
+    candidatos = []
+    with closing(conectar_banco()) as db:
+        conhecidas = chaves_vagas_salvas(db)
+    for item in sugestoes:
+        if item.get("triagem") != "anuncio" or not item["trecho"].strip():
+            continue
+        if not conhecidas.isdisjoint(chaves_identificacao_vaga(item["url"])):
+            continue
+        nota = calcular_aderencia(item["trecho"], criterios)[0]
+        if nota is not None:
+            candidatos.append((item, nota))
+    for inicio in range(0, len(candidatos), nvidia.MAX_VAGAS):
+        lote = candidatos[inicio:inicio + nvidia.MAX_VAGAS]
+        textos = {str(i): item["cargo"] + "\n" + item["trecho"] for i, (item, _) in enumerate(lote, 1)}
+        try:
+            respostas = nvidia.executar(autorizacao, textos)
+        except ValueError as erro:
+            return str(erro)
+        for i, (item, nota) in enumerate(lote, 1):
+            ia, _ = respostas[str(i)]
+            if ia is not None:
+                item.update(radar=nota, ia=ia, media=(nota + ia) / 2)
+    return ""
+
+
+def buscar_vagas(criterios, agora=None, horas=24, perfil=None, *, usar_brave=False, recuperar="", autorizacao=None):
     """Orquestra a coleta, aplica os critérios e salva as vagas elegíveis."""
     agora = agora or datetime.now(timezone.utc)
     novas, duplicadas, sem_data, abaixo_do_minimo, para_revisao, erros = 0, 0, 0, 0, 0, []
@@ -103,13 +133,18 @@ def buscar_vagas(criterios, agora=None, horas=24, perfil=None, *, usar_brave=Fal
     chave_api = chave_busca_linkedin() if usar_brave else ""
     if usar_brave and not chave_api:
         erros.append("Brave sem chave. Busca limitada às fontes diretas.")
-    if chave_api:
+    recuperar = recuperar if recuperar in ("publico", "ia") else ""
+    if chave_api and not recuperar:
         consultas += [
             (f"{empresa} (Brave)", (empresa, "brave", painel))
             for empresa, provedor, painel in fontes_configuradas if provedor == "workday"
         ]
-    manuais = [(empresa, url) for empresa, url, automatico in listar_sites_de_carreira(criterios)
+    sites = listar_sites_de_carreira(criterios)
+    manuais = [(empresa, url) for empresa, url, automatico in sites
                if not automatico]
+    if recuperar:
+        consultas.extend((f"{empresa} (página pública)", (empresa, "pagina", url))
+                         for empresa, url in manuais)
     empresas_manuais = [empresa for empresa, _ in manuais]
     if chave_api:
         consultas.extend((f"{empresa} (Brave)", (empresa, "brave-web", url))
@@ -121,6 +156,7 @@ def buscar_vagas(criterios, agora=None, horas=24, perfil=None, *, usar_brave=Fal
         "mode": "Busca com perfil" if perfil is not None else "Busca unificada",
         "added_job_ids": [],
         "review_links": [],
+        "sugestoes": [],
         "decisions": [],
     }
 
@@ -137,6 +173,8 @@ def buscar_vagas(criterios, agora=None, horas=24, perfil=None, *, usar_brave=Fal
                 resultados = coletar_gupy(fonte, inicio)
             elif fonte[1] == "brave-web":
                 resultados = buscar_links_portal(fonte[0], fonte[2], chave_api)
+            elif fonte[1] == "pagina":
+                resultados = coletar_pagina(fonte[0], fonte[2])
             elif fonte[1:] == ("gupy", "caixavidaeprevidencia"):
                 resultados = coletar_caixa_vida(fonte[0], niveis)
             elif fonte[1] == "gupy":
@@ -173,6 +211,37 @@ def buscar_vagas(criterios, agora=None, horas=24, perfil=None, *, usar_brave=Fal
 
     with ThreadPoolExecutor(max_workers=6) as executor:
         lotes = list(executor.map(coletar_fonte, consultas))
+        if recuperar:
+            falhas = {normalizar_texto(fonte[0]): erro for (_, fonte), (_, erro, _) in zip(consultas, lotes)
+                      if erro and not isinstance(fonte, str) and fonte[1] not in ("pagina", "brave-web")}
+            extras = []
+            for empresa, url, integrado in sites:
+                erro = falhas.get(normalizar_texto(empresa))
+                if not integrado or not erro:
+                    continue
+                if chave_api:
+                    extras.append((f"{empresa} (Brave)", (empresa, "brave-web", url)))
+                elif not any(codigo in erro for codigo in ("429", "403", "401")):
+                    extras.append((f"{empresa} (página pública)", (empresa, "pagina", url)))
+            consultas.extend(extras)
+            lotes.extend(executor.map(coletar_fonte, extras))
+    if recuperar:
+        publicas = {}
+        for (_, fonte), (vagas, _, _) in zip(consultas, lotes):
+            if isinstance(fonte, str) or fonte[1] not in ("pagina", "brave-web"):
+                continue
+            for url, _, cargo, empresa, _, _, trecho in vagas:
+                if url not in publicas or len(trecho) > len(publicas[url]["trecho"]):
+                    publicas[url] = dict(empresa=empresa, cargo=cargo, url=url, trecho=trecho, origem=fonte[1])
+        relatorio["sugestoes"] = list(publicas.values())
+        if recuperar == "ia" and publicas:
+            relatorio["triagem"] = nvidia.triar_publicacoes(relatorio["sugestoes"])
+            if autorizacao:
+                aviso = avaliar_sugestoes(relatorio["sugestoes"], criterios, autorizacao)
+                if aviso:
+                    erros.append(aviso)
+                    relatorio["triagem"] += " " + aviso
+        erros.append(f"{len(publicas)} sugestões para conferir no histórico.")
     with closing(conectar_banco()) as banco, banco:
         banco.execute("BEGIN IMMEDIATE")
         chaves_conhecidas = chaves_vagas_salvas(banco)
@@ -187,7 +256,7 @@ def buscar_vagas(criterios, agora=None, horas=24, perfil=None, *, usar_brave=Fal
                 erros.append(f"Consulta incompleta: {nome_fonte} ({erro}).")
             for vaga in vagas:
                 url, id_externo, cargo, empresa, localizacao, data_original, descricao = vaga
-                if provedor == "brave-web":
+                if provedor in ("brave-web", "pagina"):
                     if url not in links_para_conferir:
                         links_para_conferir.add(url)
                         relatorio["review_links"].append((empresa, cargo, url))
@@ -226,6 +295,20 @@ def buscar_vagas(criterios, agora=None, horas=24, perfil=None, *, usar_brave=Fal
                     relatorio["decisions"].append((*registro, "Duplicata", "Vaga já registrada."))
                     duplicadas += 1
                     contagem["duplicates"] += 1
+        if autorizacao:
+            incluidas = 0
+            for item in relatorio["sugestoes"]:
+                if item.get("media", 0) < LIMITE_IA:
+                    continue
+                dados = (item["url"], None, item["cargo"], item["empresa"], "", None, item["trecho"])
+                if inserir_vaga(banco, dados, chaves_conhecidas):
+                    banco.execute("UPDATE jobs SET nota_radar=?, nota_ia=?, ia_na_busca=1 WHERE url=?",
+                                  (item["radar"], item["ia"], item["url"]))
+                    incluidas += 1
+                    novas += 1
+            resumo = f"{incluidas} novas em Aderentes – Análise IA."
+            relatorio["triagem"] = relatorio.get("triagem", "") + " " + resumo
+            erros.append(resumo)
         salvar_relatorio_busca(banco, agora, horas, relatorio)
     if not consultas:
         return "Adicione uma fonte oficial em Parâmetros de busca para começar a busca automática."
